@@ -12,6 +12,30 @@ devenv --profile android shell -- android/build.sh
 
 The Android profile supplies Gradle, JDK 17, SDK 36, NDK 28.2.13676358, cargo-ndk and the two Android Rust targets. The first build resolves Gradle and Cargo dependencies. The script generates Kotlin bindings from the Rust library, builds the native code for arm64-v8a and x86_64, assembles the debug APK, runs JVM tests and checks Android lint. The APK is at `android/app/build/outputs/apk/debug/app-debug.apk`. Android 8 or newer is required.
 
+## Production install
+
+From the repository root, enter the Android environment with `devenv --profile android shell`. If you already have a release key, reuse it. Otherwise create one once, outside the repository.
+
+```sh
+(umask 077
+ mkdir -p "$HOME/.local/share/commonplace-signing"
+ keytool -genkeypair -storetype PKCS12 \
+   -keystore "$HOME/.local/share/commonplace-signing/release.p12" \
+   -alias commonplace -keyalg RSA -keysize 4096 -validity 36500)
+```
+
+Back up the keystore and its password. Keep using the same key for updates so Android can retain your production app data. For a different keystore or alias, set `COMMONPLACE_ANDROID_KEYSTORE` or `COMMONPLACE_ANDROID_KEY_ALIAS`. The signer prompts for the password.
+
+Connect your phone with USB debugging enabled and authorize the computer on the phone. From the repository root, run
+
+```sh
+devenv --profile android shell -- commonplace-android-install
+```
+
+Inside the Android shell you can run `commonplace-android-install` directly. The command builds the release APK, signs it, verifies its signature and alignment, and runs `adb install -r`. Set `ANDROID_SERIAL` if more than one device is connected. Pass `--build-only` to sign and verify the APK without connecting a phone. The signed APK is at `android/app/build/outputs/apk/release/commonplace.apk` and can also be sideloaded from the phone.
+
+Production uses `systems.thoughtfull.commonplace.next` and can run alongside Commonplace Dev. It starts with its own library. Pair the production app with a device holding your spaces to sync them over.
+
 ## Capture and edit
 
 - Open **Commonplace Dev** and tap **Capture**. You can also share plain text from another app, long-press the launcher icon for **Quick capture**, or add its tile from the Quick Settings editor.

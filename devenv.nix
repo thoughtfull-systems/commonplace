@@ -19,6 +19,10 @@ in
   enterShell = dev.shellHook;
 
   profiles.android.module = {
+    scripts.commonplace-android-install.exec = ''
+      exec sh "$DEVENV_ROOT/android/install-release.sh" "$@"
+    '';
+
     env = {
       ANDROID_HOME = androidHome;
       ANDROID_NDK_HOME = "${androidHome}/ndk/28.2.13676358";
