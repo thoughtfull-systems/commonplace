@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="cover" x1="0" y1="0" x2=".62" y2="1">
+      <stop stop-color="#40577e"/>
+      <stop offset="1" stop-color="#25344f"/>
+    </linearGradient>
+    <linearGradient id="spine">
+      <stop stop-color="#192940"/>
+      <stop offset=".6" stop-color="#51698b"/>
+      <stop offset="1" stop-color="#304664"/>
+    </linearGradient>
+  </defs>
+  <path fill="#192940" d="M20 25a13 13 0 0 1 13-13h68q8 0 8 8v90q0 6-6 6H33a13 13 0 0 1-13-13Z"/>
+  <path fill="#eadccb" d="M105 95v17H33a9 9 0 0 1 0-18Z"/>
+  <path fill="#fffaf2" d="M105 95v13H33a7 7 0 0 1 0-14Z"/>
+  <path fill="#edaf6d" d="M75 96h15v25l-7.5-6-7.5 6Z"/>
+  <path fill="url(#cover)" d="M20 21A13 13 0 0 1 33 8h68q8 0 8 8v78q0 5-5 5H33a13 13 0 0 0-13 9Z"/>
+  <path fill="url(#spine)" d="M20 21A13 13 0 0 1 33 8v91a13 13 0 0 0-13 9Z"/>
+  <path fill="none" stroke="#16263d" stroke-width="1.5" d="M34 8v91"/>
+  <path fill="#fef9ef" d="M87 64c-3 6-8 10-17 10-12 0-20-8-20-21s8-22 21-22q9 0 15 4v10h-3c-2-7-6-10-12-10-8 0-12 8-12 18 0 9 4 16 13 16 6 0 9-2 13-7Z"/>
+  <circle cx="90" cy="71" r="4" fill="#edaf6d"/>
+</svg>

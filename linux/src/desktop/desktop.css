@@ -1,0 +1,11 @@
+.memos { background-color: transparent; padding: 4px 10px 12px; }
+.memo-search { background-color: var(--view-bg-color); box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 12%, transparent); }
+.memo-modes > button:checked { background-color: var(--accent-bg-color); color: var(--accent-fg-color); }
+.memos > row { border-radius: 10px; margin: 2px 0; padding: 11px 12px; }
+.memos > row:selected { background-color: color-mix(in srgb, var(--accent-bg-color) 14%, transparent); color: var(--window-fg-color); }
+.memos > row:selected .heading { color: var(--accent-color); }
+.secondary { font-size: 0.88em; opacity: 0.69; }
+.memo-preview { opacity: 0.84; font-size: 0.95em; }
+textview.memo-text, textview.memo-text text { background-color: transparent; color: var(--window-fg-color); }
+textview.memo-text { font-size: 1.13em; }
+statuspage image { color: var(--accent-color); }

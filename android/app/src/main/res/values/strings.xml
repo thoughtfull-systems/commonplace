@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Commonplace</string>
+    <string name="quick_capture">Quick capture</string>
+    <style name="CommonplaceTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#FAF9F6</item>
+    </style>
+</resources>

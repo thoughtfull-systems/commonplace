@@ -1,0 +1,656 @@
+//! A private directory per device. Full Loro snapshots plus immutable update
+//! segments are authoritative. The in-memory FTS index can always be discarded.
+use super::{Result, field};
+use iroh::SecretKey;
+use loro::{Container, ExportMode, LoroDoc, LoroMap, LoroValue, ValueOrContainer, VersionVector};
+use pulldown_cmark::{Event, Options, Parser};
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::net::SocketAddr;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub(crate) fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+fn id() -> String {
+    let mut n = uuid::Uuid::now_v7().as_u128();
+    let mut buf = [0; 26];
+    for letter in buf.iter_mut().rev() {
+        *letter = b"0123456789abcdefghjkmnpqrstvwxyz"[(n & 31) as usize];
+        n >>= 5;
+    }
+    String::from_utf8(buf.to_vec()).unwrap()
+}
+pub(crate) fn valid_id(s: &str) -> bool {
+    s.len() == 26
+        && s.bytes()
+            .all(|b| b"0123456789abcdefghjkmnpqrstvwxyz".contains(&b))
+}
+
+fn save(path: &Path, data: &[u8]) -> Result<()> {
+    let tmp = path.with_extension("tmp");
+    let mut file = OpenOptions::new()
+        .mode(0o600)
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&tmp)?;
+    file.write_all(data)?;
+    file.sync_all()?;
+    fs::rename(tmp, path)?;
+    File::open(path.parent().unwrap())?.sync_all()?;
+    Ok(())
+}
+
+fn title(s: &str) -> String {
+    let line = s.lines().next().unwrap_or_default();
+    let mut text = String::new();
+    for part in Parser::new_ext(line, Options::ENABLE_STRIKETHROUGH) {
+        match part {
+            Event::Text(t) | Event::Code(t) | Event::InlineHtml(t) | Event::Html(t) => {
+                text.push_str(&t)
+            }
+            _ => {}
+        }
+    }
+    text.trim().to_string()
+}
+
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub(crate) struct Peer {
+    pub addresses: Vec<SocketAddr>,
+    #[serde(default)]
+    pub synced: i64,
+    #[serde(skip)]
+    pub error: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct SpaceConfig {
+    pub name: String,
+    pub peers: BTreeMap<String, Peer>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Config {
+    pub default: String,
+    pub spaces: BTreeMap<String, SpaceConfig>,
+}
+
+pub(crate) struct Store {
+    pub root: PathBuf,
+    pub key: SecretKey,
+    pub config: Config,
+    pub spaces: BTreeMap<String, Space>,
+    pub generation: u64,
+    pub network: String,
+    pub addresses: Vec<SocketAddr>,
+    pub invites: BTreeMap<String, (String, i64)>,
+    _lock: File,
+}
+
+pub(crate) struct Space {
+    doc: LoroDoc,
+    path: PathBuf,
+    index: Connection,
+    sequence: u64,
+}
+
+fn string(map: &LoroMap, key: &str) -> Option<String> {
+    if let Some(ValueOrContainer::Value(LoroValue::String(v))) = map.get(key) {
+        Some(v.to_string())
+    } else {
+        None
+    }
+}
+fn integer(map: &LoroMap, key: &str) -> i64 {
+    if let Some(ValueOrContainer::Value(LoroValue::I64(v))) = map.get(key) {
+        v
+    } else {
+        0
+    }
+}
+fn map_for(doc: &LoroDoc, id: &str) -> Option<LoroMap> {
+    if let Some(ValueOrContainer::Container(Container::Map(map))) = doc.get_map("notes").get(id) {
+        Some(map)
+    } else {
+        None
+    }
+}
+fn version(body: &str) -> String {
+    blake3::hash(body.as_bytes()).to_hex().to_string()
+}
+fn read_note(map: &LoroMap, space: &str, id: &str) -> Value {
+    let body = string(map, "body").unwrap_or_default();
+    let inbox = matches!(
+        map.get("inbox"),
+        Some(ValueOrContainer::Value(LoroValue::Bool(true)))
+    );
+    json!({"id":id,"space":space,"body":body,"title":title(&body),"inbox":inbox,
+        "kind":string(map,"kind").unwrap_or_else(||"memo".into()),
+        "version":version(&body),"created":integer(map,"created"),"modified":integer(map,"modified")})
+}
+
+impl Space {
+    fn open(path: PathBuf) -> Result<Self> {
+        fs::create_dir_all(&path)?;
+        let doc = LoroDoc::new();
+        doc.set_record_timestamp(true);
+        doc.set_change_merge_interval(0);
+        let snapshot = path.join("full.loro");
+        if snapshot.try_exists()? {
+            doc.import(&fs::read(snapshot)?)?;
+        }
+        let mut segments = Vec::new();
+        for entry in fs::read_dir(&path)? {
+            let file = entry?.path();
+            if file.extension().is_some_and(|e| e == "delta") {
+                segments.push(file);
+            }
+        }
+        segments.sort();
+        let mut sequence = 0;
+        for file in segments {
+            sequence = file
+                .file_stem()
+                .unwrap()
+                .to_str()
+                .ok_or("invalid segment")?
+                .parse()?;
+            doc.import(&fs::read(file)?)?;
+        }
+        let index = Connection::open_in_memory()?;
+        index.execute_batch("CREATE VIRTUAL TABLE search USING fts5(id UNINDEXED, body, tokenize='unicode61 remove_diacritics 2')")?;
+        let space = Self {
+            doc,
+            path,
+            index,
+            sequence,
+        };
+        space.rebuild()?;
+        Ok(space)
+    }
+
+    fn rebuild(&self) -> Result<()> {
+        let tx = self.index.unchecked_transaction()?;
+        tx.execute("DELETE FROM search", [])?;
+        for key in self.doc.get_map("notes").keys() {
+            self.index_note(key.as_str())?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    fn index_note(&self, id: &str) -> Result<()> {
+        if let Some(map) = map_for(&self.doc, id) {
+            self.index.execute(
+                "INSERT INTO search(id,body) VALUES(?1,?2)",
+                params![id, string(&map, "body").unwrap_or_default()],
+            )?;
+        }
+        Ok(())
+    }
+    pub fn version(&self) -> Vec<u8> {
+        self.doc.oplog_vv().encode()
+    }
+    pub fn delta(&self, peer: &[u8]) -> Result<Vec<u8>> {
+        let vv = VersionVector::decode(peer)?;
+        if vv.includes_vv(&self.doc.oplog_vv()) {
+            return Ok(vec![]);
+        }
+        Ok(self.doc.export(ExportMode::updates(&vv))?)
+    }
+    fn compact(&mut self) -> Result<()> {
+        // Save before removing segments. Replaying duplicates after a crash is safe.
+        save(
+            &self.path.join("full.loro"),
+            &self.doc.export(ExportMode::Snapshot)?,
+        )?;
+        for entry in fs::read_dir(&self.path)? {
+            let file = entry?.path();
+            if file.extension().is_some_and(|e| e == "delta") {
+                fs::remove_file(file)?;
+            }
+        }
+        self.sequence = 0;
+        Ok(())
+    }
+    fn persist(&mut self, bytes: &[u8]) -> Result<()> {
+        let seq = self.sequence + 1;
+        save(&self.path.join(format!("{seq:016}.delta")), bytes)?;
+        self.sequence = seq;
+        Ok(())
+    }
+    fn maybe_compact(&mut self) {
+        if self.sequence >= 64
+            && let Err(e) = self.compact()
+        {
+            eprintln!("Snapshot deferred: {e}");
+        }
+    }
+
+    pub fn merge(&mut self, bytes: &[u8]) -> Result<bool> {
+        if bytes.is_empty() {
+            return Ok(false);
+        }
+        let trial = self.doc.fork();
+        let result = trial.import(bytes)?;
+        if result.pending.is_some() {
+            return Err("Missing changes, retry sync".into());
+        }
+        if trial.oplog_vv() == self.doc.oplog_vv() {
+            return Ok(false);
+        }
+        self.persist(bytes)?;
+        self.doc.import(bytes)?;
+        self.maybe_compact();
+        self.rebuild()?;
+        Ok(true)
+    }
+
+    fn write(&mut self, op: &str, id: &str, req: &Value) -> Result<()> {
+        let before = self.doc.oplog_vv();
+        let is_new = op == "capture";
+        let body = if op == "process" {
+            None
+        } else {
+            let body = field(req, "body")?;
+            if body.len() > 4 * 1024 * 1024 {
+                return Err("Memo exceeds 4 MiB".into());
+            }
+            if is_new && body.trim().is_empty() {
+                return Err("Enter some text to capture".into());
+            }
+            Some(body)
+        };
+        let map = if is_new {
+            let map = self
+                .doc
+                .get_map("notes")
+                .insert_container(id, LoroMap::new())?;
+            map.insert("created", now())?;
+            map.insert("kind", "memo")?;
+            map.insert("inbox", true)?;
+            map
+        } else {
+            map_for(&self.doc, id).ok_or("Note not found")?
+        };
+        if let Some(body) = body {
+            let old = string(&map, "body").unwrap_or_default();
+            if let Some(expected) = req.get("expected")
+                && expected != &version(&old)
+            {
+                return Err("This memo changed. Reload before saving.".into());
+            }
+            if body == old {
+                return Ok(());
+            }
+            map.insert("body", body)?;
+            map.insert("modified", now())?;
+        } else {
+            map.insert(
+                "inbox",
+                req["inbox"].as_bool().ok_or("Expected inbox boolean")?,
+            )?;
+        }
+        self.doc.commit();
+        let bytes = self.doc.export(ExportMode::updates(&before))?;
+        if let Err(e) = self.persist(&bytes) {
+            // No failed write should escape to peers or survive in the UI.
+            *self = Self::open(self.path.clone())?;
+            return Err(e);
+        }
+        self.maybe_compact();
+        if body.is_some() {
+            self.index.execute("DELETE FROM search WHERE id=?1", [id])?;
+            self.index_note(id)?;
+        }
+        Ok(())
+    }
+    fn matching_ids(&self, query: &str) -> Result<Vec<String>> {
+        if query.trim().is_empty() {
+            return Ok(self
+                .doc
+                .get_map("notes")
+                .keys()
+                .map(|k| k.to_string())
+                .collect());
+        }
+        // Treat user terms literally and support prefix search while typing.
+        let expr = query
+            .split_whitespace()
+            .map(|s| format!("\"{}\"*", s.replace('"', "\"\"")))
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        let mut stmt = self
+            .index
+            .prepare("SELECT id FROM search WHERE search MATCH ?1")?;
+        Ok(stmt
+            .query_map([expr], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+}
+
+impl Store {
+    fn open_space(root: &Path, space: &str) -> Result<Space> {
+        if !valid_id(space) {
+            return Err("Invalid space identifier".into());
+        }
+        Space::open(root.join(space))
+    }
+    pub fn open(root: &Path) -> Result<Self> {
+        // Never chmod an existing directory supplied through COMMONPLACE_HOME.
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(root)?;
+        if root.metadata()?.permissions().mode() & 0o022 != 0 {
+            return Err("Use a library directory writable only by its owner".into());
+        }
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(root.join("library.lock"))?;
+        lock.try_lock().map_err(|_| "Library already open")?;
+        let key_file = root.join("device.key");
+        let key = if key_file.try_exists()? {
+            let data = fs::read(key_file)?;
+            SecretKey::from_bytes(data.as_slice().try_into()?)
+        } else {
+            let mut data = [0; 32];
+            getrandom::fill(&mut data).map_err(|e| e.to_string())?;
+            save(&key_file, &data)?;
+            SecretKey::from_bytes(&data)
+        };
+        let file = root.join("device.json");
+        let config: Config = if file.try_exists()? {
+            serde_json::from_slice(&fs::read(file)?)?
+        } else {
+            let default = id();
+            let config = Config {
+                default: default.clone(),
+                spaces: BTreeMap::from([(
+                    default,
+                    SpaceConfig {
+                        name: "Personal".into(),
+                        peers: BTreeMap::new(),
+                    },
+                )]),
+            };
+            save(&file, &serde_json::to_vec(&config)?)?;
+            config
+        };
+        if !config.spaces.contains_key(&config.default) {
+            return Err("Invalid default space".into());
+        }
+        let mut spaces = BTreeMap::new();
+        for space in config.spaces.keys() {
+            spaces.insert(space.clone(), Self::open_space(root, space)?);
+        }
+        Ok(Self {
+            root: root.to_owned(),
+            key,
+            config,
+            spaces,
+            network: "starting".into(),
+            generation: 0,
+            addresses: Vec::new(),
+            invites: BTreeMap::new(),
+            _lock: lock,
+        })
+    }
+    pub fn configure(&mut self, config: Config) -> Result<()> {
+        save(
+            &self.root.join("device.json"),
+            &serde_json::to_vec_pretty(&config)?,
+        )?;
+        self.config = config;
+        self.generation += 1;
+        Ok(())
+    }
+    pub fn create_space(&mut self, name: &str) -> Result<Value> {
+        let name = name.trim();
+        if name.is_empty() || name.len() > 120 {
+            return Err("Enter a space name (up to 120 bytes)".into());
+        }
+        let space = id();
+        self.add_space(&space, name, None)?;
+        Ok(json!({"id":space,"name":name}))
+    }
+    pub fn add_space(&mut self, id: &str, name: &str, peer: Option<(String, Peer)>) -> Result<()> {
+        let mut config = self.config.clone();
+        let mut opened = None;
+        if !config.spaces.contains_key(id) {
+            opened = Some(Self::open_space(&self.root, id)?);
+            // Replace the empty starter space on first pairing, never an edited space.
+            let initial = &config.spaces[&config.default];
+            if peer.is_some()
+                && config.spaces.len() == 1
+                && initial.name == "Personal"
+                && initial.peers.is_empty()
+                && self.spaces[&config.default].doc.get_map("notes").is_empty()
+                && self.invites.is_empty()
+            {
+                config.spaces.clear();
+                config.default = id.to_owned();
+            }
+            config.spaces.insert(
+                id.into(),
+                SpaceConfig {
+                    name: name.into(),
+                    peers: BTreeMap::new(),
+                },
+            );
+        }
+        if let Some((key, peer)) = peer {
+            config.spaces.get_mut(id).unwrap().peers.insert(key, peer);
+        }
+        self.configure(config)?;
+        self.spaces
+            .retain(|key, _| self.config.spaces.contains_key(key));
+        if let Some(space) = opened {
+            self.spaces.insert(id.into(), space);
+        }
+        Ok(())
+    }
+    pub fn set_default(&mut self, id: &str) -> Result<Value> {
+        if !self.spaces.contains_key(id) {
+            return Err("Unknown space".into());
+        }
+        let mut config = self.config.clone();
+        config.default = id.into();
+        self.configure(config)?;
+        Ok(json!({"ok":true}))
+    }
+    pub fn unpair(&mut self, space: &str, device: &str) -> Result<Value> {
+        let mut config = self.config.clone();
+        let entry = config.spaces.get_mut(space).ok_or("Unknown space")?;
+        entry.peers.remove(device).ok_or("Unknown peer")?;
+        self.configure(config)?;
+        Ok(json!({"ok":true}))
+    }
+    pub fn status(&self) -> Value {
+        let spaces: Vec<_> = self
+            .config
+            .spaces
+            .iter()
+            .map(|(id, s)| {
+                let peers: Vec<_> = s
+                    .peers
+                    .iter()
+                    .map(|(dev, p)| json!({"device":dev,"synced":p.synced,"error":p.error}))
+                    .collect();
+                json!({"id":id,"name":s.name,"peers":peers})
+            })
+            .collect();
+        json!({"default":self.config.default,"device":self.key.public().to_string(),"spaces":spaces,"network":self.network,"generation":self.generation})
+    }
+    pub fn list(&self, req: &Value) -> Result<Value> {
+        let mut result = vec![];
+        let scope = req["space"].as_str();
+        if scope.is_some_and(|s| !self.spaces.contains_key(s)) {
+            return Err("Unknown space".into());
+        }
+        for (space, s) in &self.spaces {
+            if scope.is_some_and(|v| v != space) {
+                continue;
+            }
+            for id in s.matching_ids(req["query"].as_str().unwrap_or(""))? {
+                let Some(map) = map_for(&s.doc, &id) else {
+                    continue;
+                };
+                let note = read_note(&map, space, &id);
+                if req["inbox"].is_boolean() && req["inbox"] != note["inbox"] {
+                    continue;
+                }
+                result.push(note);
+            }
+        }
+        result.sort_by(|a, b| {
+            b["modified"]
+                .as_i64()
+                .cmp(&a["modified"].as_i64())
+                .then_with(|| b["id"].as_str().cmp(&a["id"].as_str()))
+        });
+        Ok(json!({"notes":result}))
+    }
+    fn find(&self, id: &str) -> Result<(&str, LoroMap)> {
+        self.spaces
+            .iter()
+            .find_map(|(key, s)| map_for(&s.doc, id).map(|m| (key.as_str(), m)))
+            .ok_or_else(|| "Note not found".into())
+    }
+    pub fn note(&self, id: &str) -> Result<Value> {
+        let (space, map) = self.find(id)?;
+        Ok(read_note(&map, space, id))
+    }
+    pub fn write(&mut self, op: &str, req: &Value) -> Result<Value> {
+        let (space, id) = if op == "capture" {
+            if req.get("expected").is_some() {
+                return Err("Capture cannot have an expected revision".into());
+            }
+            (self.config.default.clone(), id())
+        } else {
+            let id = field(req, "id")?;
+            (self.find(id)?.0.to_owned(), id.to_owned())
+        };
+        self.spaces
+            .get_mut(&space)
+            .ok_or("Unknown space")?
+            .write(op, &id, req)?;
+        self.generation += 1;
+        self.note(&id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn existing_directory_keeps_its_permissions() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o770))?;
+        assert!(Store::open(tmp.path()).is_err());
+        assert_eq!(tmp.path().metadata()?.permissions().mode() & 0o777, 0o770);
+        assert!(!tmp.path().join("device.key").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn capture_search_edit_and_rebuild() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut store = Store::open(tmp.path())?;
+        assert!(Store::open(tmp.path()).is_err());
+        let personal = store.config.default.clone();
+        let space = store.create_space("Work")?;
+        store.set_default(space["id"].as_str().unwrap())?;
+        let note = store.write(
+            "capture",
+            &json!({"body":"# A **useful** [link](https://example.com)\nCafé ZEBRA"}),
+        )?;
+        assert_eq!(note["title"], "A useful link");
+        assert_eq!(note["space"], space["id"]);
+        assert_eq!(note["inbox"], true);
+        let id = note["id"].as_str().unwrap();
+        assert_eq!(store.list(&json!({"query":"caf zeb"}))?["notes"][0], note);
+        assert_eq!(store.list(&json!({"space":personal}))?["notes"], json!([]));
+        let processed = store.write("process", &json!({"id":id,"inbox":false}))?;
+        assert_eq!(processed["modified"], note["modified"]);
+        assert_eq!(store.list(&json!({"inbox":true}))?["notes"], json!([]));
+        let edit = json!({"id":id,"body":"updated 📝","expected":note["version"]});
+        let latest = store.write("edit", &edit)?;
+        assert_eq!(latest["inbox"], false);
+        assert!(store.write("edit", &edit).is_err());
+        drop(store);
+        let restored = Store::open(tmp.path())?;
+        assert_eq!(restored.status()["default"], space["id"]);
+        assert_eq!(
+            restored.list(&json!({"query":"updated"}))?["notes"][0],
+            latest
+        );
+        assert_eq!(
+            restored.list(&json!({"query":"zebra"}))?["notes"],
+            json!([])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn revisions_survive_compaction_and_transfer() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut a = Space::open(tmp.path().join("a"))?;
+        let mut b = Space::open(tmp.path().join("b"))?;
+        let id = id();
+        a.write("capture", &id, &json!({"body":"original"}))?;
+        let initial = a.doc.state_frontiers();
+        for i in 0..67 {
+            a.write("edit", &id, &json!({"body":format!("draft {i}")}))?;
+        }
+        a.write("process", &id, &json!({"inbox":false}))?;
+        assert!(a.path.join("full.loro").exists());
+        drop(a);
+        let a = Space::open(tmp.path().join("a"))?;
+        let delta = a.delta(&b.version())?;
+        assert!(b.merge(&delta)?);
+        assert!(!b.merge(&delta)?);
+        b.compact()?;
+        drop(b);
+        let b = Space::open(tmp.path().join("b"))?;
+        let old = b.doc.fork_at(&initial)?;
+        let old = read_note(&map_for(&old, &id).unwrap(), "b", &id);
+        assert_eq!(old["body"], "original");
+        assert_eq!(old["inbox"], true);
+        let new = read_note(&map_for(&b.doc, &id).unwrap(), "b", &id);
+        assert_eq!(new["body"], "draft 66");
+        assert_eq!(new["inbox"], false);
+        Ok(())
+    }
+
+    #[test]
+    fn independent_offline_changes_merge() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut a = Space::open(tmp.path().join("a"))?;
+        let mut b = Space::open(tmp.path().join("b"))?;
+        let id = id();
+        a.write("capture", &id, &json!({"body":"original"}))?;
+        b.merge(&a.delta(&b.version())?)?;
+        a.write("edit", &id, &json!({"body":"written offline"}))?;
+        b.write("process", &id, &json!({"inbox":false}))?;
+        a.merge(&b.delta(&a.version())?)?;
+        b.merge(&a.delta(&b.version())?)?;
+        assert_eq!(a.doc.get_deep_value(), b.doc.get_deep_value());
+        let new = read_note(&map_for(&b.doc, &id).unwrap(), "b", &id);
+        assert_eq!(new["body"], "written offline");
+        assert_eq!(new["inbox"], false);
+        Ok(())
+    }
+}

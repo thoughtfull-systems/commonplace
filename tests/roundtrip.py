@@ -1,0 +1,148 @@
+"""Three peers with isolated temporary homes, using the real CLI and local UDP."""
+from contextlib import ExitStack
+import json
+import os
+import shutil
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from time import monotonic, sleep
+
+binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "target/debug/commonplace").resolve())
+
+
+def wait_for(predicate, timeout=12):
+    start = monotonic()
+    while monotonic() - start < timeout:
+        if predicate():
+            return
+        sleep(0.12)
+    raise TimeoutError(f"Condition not met after {timeout}s: {predicate}")
+
+
+class Peer:
+    def __init__(self, stack):
+        self.home = Path(stack.enter_context(TemporaryDirectory()))
+        self.env = dict(os.environ, COMMONPLACE_HOME=str(self.home))
+        self.env.pop("COMMONPLACE_PORT", None)
+        self.process = None
+        stack.callback(self.stop)
+        self.start()
+
+    def start(self):
+        self.process = subprocess.Popen([binary, "serve"], env=self.env)
+
+        def listening():
+            if self.process.poll() is not None:
+                raise RuntimeError("service exited early")
+            return (self.home / "instance.sock").exists()
+
+        wait_for(listening)
+        wait_for(lambda: self.call("status")["network"] == "ready")
+
+    def stop(self):
+        if self.process and self.process.poll() is None:
+            self.process.terminate()
+            self.process.wait(timeout=10)
+
+    def call(self, *args, data=None, fail=False):
+        result = subprocess.run([binary, "--json", *args], env=self.env,
+                                input=data, capture_output=True, text=True, timeout=30)
+        if fail:
+            assert result.returncode != 0
+            return result.stderr
+        if result.returncode:
+            raise RuntimeError(result.stderr)
+        return json.loads(result.stdout)
+
+
+with TemporaryDirectory() as cold:
+    # The first CLI command starts its own background process. The local socket
+    # may be available a little before the network is ready to issue invites.
+    env = dict(os.environ, COMMONPLACE_HOME=cold)
+    for name in ("DISPLAY", "WAYLAND_DISPLAY", "COMMONPLACE_PORT"):
+        env.pop(name, None)
+    try:
+        invite = subprocess.check_output([binary, "invite"], env=env, timeout=25)
+        assert invite.startswith(b"commonplace:join/")
+    finally:
+        subprocess.run([binary, "stop"], env=env, check=True, timeout=10)
+        wait_for(lambda: not (Path(cold) / "instance.sock").exists())
+    print("A first-run invitation started the local service and waited for the network.")
+
+
+with ExitStack() as stack:
+    desktop, phone, server = (Peer(stack) for _ in range(3))
+    private = desktop.call("create-space", "Private")["id"]
+    personal = desktop.call("status")["default"]
+    desktop.call("default", private)
+    secret_note = desktop.call("capture", "Private note")
+    desktop.call("default", personal)
+    token = desktop.call("invite")["ticket"]
+    assert phone.call("join", "-", data=token)["id"] == personal
+    assert phone.call("status")["default"] == personal
+    assert phone.call("list")["notes"] == []
+    server.call("join", "-", data=token, fail=True)
+    server.call("join", "-", data=desktop.call("invite")["ticket"])
+    print("Paired two devices to one space. Unshared notes stayed private. Ticket replay rejected.")
+    desktop.stop()
+    note = phone.call("capture", "-", data="# A **new** idea\nA multiline memo 📝")
+    assert note["inbox"] and note["title"] == "A new idea"
+    assert not server.call("list")["notes"]
+    phone.stop()
+    phone.start()
+    assert phone.call("inbox")["notes"] == [note]
+    desktop.start()
+    phone.call("sync")
+    wait_for(lambda: desktop.call("inbox", "--space", personal)["notes"] == [note], 40)
+    print("Offline capture survived restart and reached the desktop.")
+    uri = "commonplace:note/" + note["id"]
+    update = desktop.call("edit", uri, "--expected", note["version"], "-", data="Edited from CLI\nCafé")
+    assert "changed" in desktop.call("edit", uri, "--expected", note["version"], "stale", fail=True)
+    desktop.call("process", uri)
+    wait_for(lambda: phone.call("get", uri)["body"] == update["body"] and not phone.call("inbox")["notes"])
+    wait_for(lambda: server.call("search", "cafe")["notes"] == phone.call("list")["notes"])
+    assert phone.call("search", "cafe")["notes"][0]["id"] == note["id"]
+    assert server.call("list")["notes"] == phone.call("list")["notes"]
+    print("CLI edits, guard, Inbox processing and full-text search verified on synced peers.")
+    # An unreachable peer must not hold up propagation to other paired peers.
+    server.stop()
+    desktop.call("sync")
+    sleep(0.6)
+    for body in ("Another edit", "Last edit"):
+        desktop.call("edit", uri, body)
+        wait_for(lambda: phone.call("get", uri)["body"] == body, timeout=6)
+    print("An offline peer did not delay edits to an online device.")
+    phone.call("stop")
+    phone.process.wait(timeout=10)
+    desktop.stop()
+    backup = Path(stack.enter_context(TemporaryDirectory())) / "restored"
+    shutil.copytree(server.home, backup)
+    server.home = backup
+    server.env["COMMONPLACE_HOME"] = str(backup)
+    server.start()
+    assert server.call("get", uri)["body"] == update["body"]
+    print("A filesystem backup of the stopped headless peer restored independently.")
+    # The hub can carry changes between devices that never overlap online.
+    desktop.start()
+    server.call("sync")
+    wait_for(lambda: server.call("get", uri)["body"] == "Last edit", 40)
+    server.call("edit", uri, "Via the hub")
+    wait_for(lambda: desktop.call("get", uri)["body"] == "Via the hub")
+    server.stop()
+    phone.start()
+    phone.call("sync")
+    wait_for(lambda: phone.call("get", uri)["body"] == "Via the hub", 40)
+    print("Peers that were online at different times exchanged updates through a hub.")
+
+    populated = Peer(stack)
+    first = populated.call("capture", "Keep this local")
+    populated.call("join", "-", data=desktop.call("invite")["ticket"])
+    assert populated.call("status")["default"] == first["space"]
+    assert populated.call("get", first["id"]) == first
+    assert populated.call("get", uri)["body"] == "Via the hub"
+    populated.call("unpair", personal, desktop.call("status")["device"])
+    assert populated.call("get", uri)["body"] == "Via the hub"
+    assert all(not space["peers"] for space in populated.call("status")["spaces"])
+    print("Joining kept existing local captures and defaults. Unpairing kept the local copy.")

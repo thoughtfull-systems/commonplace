@@ -1,0 +1,9 @@
+/target/
+/result
+/result-*
+/.direnv/
+/.devenv/
+**/.gradle/
+**/build/
+**/.kotlin/
+**/local.properties
