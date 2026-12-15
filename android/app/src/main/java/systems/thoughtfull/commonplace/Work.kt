@@ -23,13 +23,17 @@ import kotlinx.coroutines.delay
 fun String.caption() = replace('-', ' ').replace('_', ' ').replaceFirstChar { it.uppercase() }
 
 private val shortDate = DateTimeFormatter.ofPattern("MMM d, yyyy")
-private fun String.displayDate() = LocalDate.parse(this).format(shortDate)
+fun String.displayDate() = LocalDate.parse(this).format(shortDate)
 
 fun Note.summary(blocking: Note? = null): String = listOfNotNull(
+    entryOn?.displayDate(),
+    recurrenceOn?.let { "Cycle " + it.displayDate() },
+    if (skipped) "Skipped" else null,
+    comment,
     if (inbox) "Inbox" else null,
     if (planning) "Plan" else null,
     if (archived) "Archived" else null,
-    if (completed) completedOn?.let { "Completed " + it.displayDate() } ?: "Completed" else null,
+    if (completed && !skipped) completedOn?.let { "Completed " + it.displayDate() } ?: "Completed" else null,
     if (status != "active") status.caption() else null,
     waiting?.let { "Waiting for $it" },
     blocker?.let {
@@ -63,13 +67,23 @@ fun NewNote(
 ) {
     var kind by rememberSaveable { mutableStateOf(if (parent == null) "Memo" else "Task") }
     var text by rememberSaveable { mutableStateOf("") }
+    if (kind == "Recurring task") {
+        SeriesForm(library, null, parent, text, cancel, created)
+        return
+    }
+    if (kind == "Journal") {
+        JournalForm(library, null, text, cancel, created)
+        return
+    }
     val action = rememberAction()
     AlertDialog(
         onDismissRequest = { if (!action.busy) cancel() },
         title = { Text(if (parent == null) "New note" else "Add task") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                if (parent == null) Choice(kind, listOf("Memo", "Task", "Project")) { kind = it }
+                val options = if (parent == null) listOf("Memo", "Task", "Project", "Recurring task", "Journal")
+                    else listOf("Task", "Recurring task")
+                Choice(kind, options) { kind = it }
                 OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), minLines = 3, maxLines = 8,
                     placeholder = { Text(if (kind == "Task") "What needs doing?" else "Title and Markdown") })
                 Spacer(Modifier.height(8.dp))
@@ -136,7 +150,7 @@ fun NotePicker(
 }
 
 @Composable
-private fun DateRow(label: String, date: String?, set: (String?) -> Unit) {
+fun DateRow(label: String, date: String?, required: Boolean = false, set: (String?) -> Unit) {
     val context = LocalContext.current
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f))
@@ -145,7 +159,7 @@ private fun DateRow(label: String, date: String?, set: (String?) -> Unit) {
             DatePickerDialog(context, { _, y, m, d -> set(LocalDate.of(y, m + 1, d).toString()) },
                 initial.year, initial.monthValue - 1, initial.dayOfMonth).show()
         }) { Text(date?.displayDate() ?: "Set date") }
-        if (date != null) TextButton(onClick = { set(null) }) { Text("Clear") }
+        if (date != null && !required) TextButton(onClick = { set(null) }) { Text("Clear") }
     }
 }
 
@@ -190,7 +204,7 @@ fun WorkDetails(
                 DateRow("Scheduled", scheduled) { scheduled = it }
                 DateRow("Due", due) { due = it }
                 HorizontalDivider()
-                if (note.kind == "task") {
+                if (note.kind == "task" && note.series == null) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Project", Modifier.weight(1f))
                         TextButton(onClick = { picker = "project" }) { Text(if (project == null) "Choose" else "Change") }

@@ -2,7 +2,7 @@
 
 A private, local-first notebook for one person across multiple devices. Quick capture always saves a Markdown memo to Inbox in this device’s default space. Keep the memo, turn it into a task or project, or leave it for the next pass. Notes, links, and work lists are available offline.
 
-The [reboot plan](REBOOT.md) covers the later work, including recurring tasks, journals, spaced review, and files. This build starts with an empty library and leaves the earlier apps alone.
+The [reboot plan](REBOOT.md) covers the design and the remaining work, including files, PDF highlights and web clips. This build starts with an empty library and leaves the earlier apps alone.
 
 ## Try it on Linux
 
@@ -35,10 +35,19 @@ Note IDs and `commonplace:note/<id>` links work interchangeably. For a guarded e
 1. Capture a thought such as “Plan the winter garden”. Link to it from a gardening note. Convert the capture into a task, then promote it to a project when you identify several steps. Every link still targets the same ID.
 2. Open **Plan** to find the project with no next action. Add “Order seeds” and “Sow seeds” there. New tasks use the project’s space. Put the second task on hold until the first one is complete.
 3. **Execute** shows the project and lets you choose a step inside it. A project task with its own schedule or deadline also appears individually when that date arrives. Standalone tasks appear as soon as they’re available. The project stays open when you finish the last task.
-4. **Review** shows GTD work including upcoming deadlines, open projects, waits, Someday, Maybe, and the past seven calendar days of completions. The spaced repetition queue is planned separately.
+4. **Review** shows GTD work including upcoming deadlines, open projects, waits, Someday, Maybe, and the past seven calendar days of completions. Use **Spaced review** for writing and learning.
 5. Move the project to another space to take all its tasks along, including completed tasks. The gardening note stays where it is. Both the old link and the backlink continue to work on devices with access to both spaces.
 
 See the [CLI walkthrough](docs/cli.md) for the same workflow in a terminal.
+
+## Try the weekly routine
+
+1. On Linux choose **Routines → New recurring task**. Try a monthly bill with a scheduled offset of `-2` days and a due offset of `0`. Preview the dates and save. **Keep** preserves missed bills, **Jump** follows the calendar and skips missed dates, and **Interval** starts counting from completion or skip. Complete the first task and open the series to see its successor.
+2. Choose **Routines → New journal**. Add a reflection question, a measurement and a daily prompt. Open **Journal prompts** to answer, snooze or skip. Press **Ctrl+J** in a journal to write an entry anytime. **Entry timeline** brings all journals together. In a single journal, use the daily chart to see averages or counts for the latest 14 recorded days. Notifications are opt-in on each device.
+3. Link to a few notes from a memo. In **Spaced review** (**Ctrl+R**), filter to the notes it links to and name your filter to save it on this device. Edit a note during review and switch between Writing and Learning. **Fruitful** and **Hard** bring it back sooner. **Unfruitful** and **Easy** give it more time. **Skip** leaves its schedule alone.
+4. Open the same space on another paired device. Entries, completed prompts and each note’s review schedule travel with it. Saved filters stay on the device that created them.
+
+See [Android controls](docs/android.md#recurring-work), [CLI examples](docs/cli.md) and the [weekly API](docs/weekly.md). After updating a running development build, quit the old process with **Ctrl+Q** or `commonplace stop` and launch the new binary.
 
 ## Pair a phone and try an offline edit
 
@@ -65,7 +74,8 @@ cargo test --locked --workspace
 commonplace-test-display cargo test --locked -p commonplace desktop::tests::capture_edit_process -- --ignored
 cargo build --locked -p commonplace
 python3 tests/follow_through.py
+python3 tests/weekly.py
 python3 tests/roundtrip.py
 ```
 
-The last test starts isolated Linux peers with real local sockets. It covers a first-run invite, pairing, offline capture and restarts, CLI edits, search, propagation through an intermediary, backup restoration, and a project move between independently paired spaces. Pass a headless binary as its first argument to exercise that build. The [Android test instructions](docs/android.md) cover the Kotlin-to-Rust round trip and device test.
+The last test starts isolated Linux peers with real local sockets. It covers a first-run invite, pairing, offline capture and restarts, CLI edits, search, propagation through an intermediary, backup restoration, a project move between independently paired spaces, recurring tasks, journal answers and review state. Pass a headless binary as its first argument to exercise that build. The [Android test instructions](docs/android.md) cover the Kotlin-to-Rust round trip and device test.

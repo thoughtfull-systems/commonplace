@@ -23,7 +23,7 @@ The following examples show request → response shapes, including optional fiel
 - `{"op":"unpair","space":"id","device":"public key"}` → `{"ok":true}`
 
 Note = `{"id":"id","kind":"memo","space":"id","body":"# abc","title":"abc","inbox":true,"created":0,"modified":0,"version":"hash"}`.
-A note URI is `commonplace:note/<id>`. The current note kinds are `memo`, `task`, and `project`.
+A note URI is `commonplace:note/<id>`. The current note kinds are `memo`, `task`, `project`, `series`, `journal` and `entry`. See [weekly routine commands](weekly.md) for recurrence rules, prompts, typed answers, review sessions and local filters.
 
 The first line of the Markdown body supplies the title. The body is stored as
 entered, including line breaks. The core rejects blank captures and bodies
@@ -37,17 +37,17 @@ Each successful write returns the resulting note. The following operations apply
 | Operation | Fields and behavior |
 | --- | --- |
 | `create` | Supply `kind`, `body`, and optionally typed fields. A task with a `project` uses its parent’s space. Other notes use the capture default. New notes skip Inbox. |
-| `convert` | Supply `kind` and optionally typed fields. A memo can become a task or project. A task can become a project. Conversion clears Inbox. |
+| `convert` | Supply `kind` and optionally typed fields. A memo can become a task or project. A standalone or ordinary project task can become a project. Recurring tasks keep their series. Conversion clears Inbox. |
 | `update` | Supply the fields to change. Omitted fields retain their values. Use JSON null to clear optional links, dates or waits. |
 | `reorder` | Supply `direction` of `up` or `down` to move a task in its project. |
-| `move` | Supply destination `space`. A project moves with its tasks. Detach a task from its project before moving just that task. |
+| `move` | Supply destination `space`. A project moves with its tasks and series. Move a journal or series to take all its entries or occurrences along. Detach a task from its project before moving just that task. |
 | `copy` | Copy a note with new IDs. Project copies have fresh incomplete tasks and remapped internal prerequisites. Markdown references stay unchanged. |
 
 Tasks and projects have a `status` of `active`, `someday` or `maybe`, optional `scheduled-on` and `due-on` calendar dates in YYYY-MM-DD form, and a boolean `completed` flag. Completing sets `completed-on`. Reopening clears it. Use either `waiting-for` with free text or `blocked-by` with the ID of a prerequisite task. Each replaces the other. A task can have one `project` ID. All kinds support the booleans `planning`, `archived` and `trashed`.
 
 The `links` array gives the unique targets in Markdown order. The core recognizes `[[ID]]`, `[[ID|label]]`, `[label](commonplace:note/ID)`, bare note URIs and embeds. Inline and fenced code do not create links. Typed prerequisites and project membership have separate fields.
 
-On `list`, choose a `view` of `all` (default), `inbox`, `execute`, `plan`, `review` or `trash`. All excludes Trash but includes archived notes. Filter by `kind`, `project` or `backlinks` in addition to the ordinary space and text filters. A project filter returns tasks in project order. Plan and Review rows include a `section` label. An optional `today` date controls date comparisons and the date recorded when completing work.
+On `list`, choose a `view` of `all` (default), `inbox`, `execute`, `plan`, `review` or `trash`. All excludes Trash but includes archived notes. Filter by `kind`, `project`, `series`, `journal`, `linked-from` or `backlinks` in addition to the ordinary space and text filters. A project filter returns tasks in project order. Plan and Review rows include a `section` label. An optional `today` date controls date comparisons and the date recorded when completing work.
 
 ## Editing from scripts
 

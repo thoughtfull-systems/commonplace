@@ -3,7 +3,7 @@
 use super::*;
 use gtk::Orientation::Vertical;
 
-fn present(
+pub(super) fn present(
     ui: &Rc<Workspace>,
     title: &str,
     submit: &str,
@@ -68,13 +68,13 @@ fn present(
     dialog.present(Some(&ui.window));
 }
 
-fn group(body: &gtk::Box) -> adw::PreferencesGroup {
+pub(super) fn group(body: &gtk::Box) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::new();
     body.append(&group);
     group
 }
 
-fn choices(
+pub(super) fn choices(
     group: &adw::PreferencesGroup,
     label: &str,
     names: &[&str],
@@ -91,13 +91,13 @@ fn choices(
     options
 }
 
-struct Picker {
-    row: adw::ComboRow,
+pub(super) struct Picker {
+    pub(super) row: adw::ComboRow,
     ids: Vec<Value>,
 }
 
 impl Picker {
-    fn new(
+    pub(super) fn new(
         group: &adw::PreferencesGroup,
         label: &str,
         options: impl Iterator<Item = (Value, String)>,
@@ -116,7 +116,7 @@ impl Picker {
         Self { row, ids }
     }
 
-    fn value(&self) -> Value {
+    pub(super) fn value(&self) -> Value {
         self.ids
             .get(self.row.selected() as usize)
             .cloned()
@@ -124,7 +124,7 @@ impl Picker {
     }
 }
 
-fn notes(ui: &Workspace) -> Vec<Value> {
+pub(super) fn notes(ui: &Workspace) -> Vec<Value> {
     let mut result = ui
         .request(json!({"op":"list","view":"all"}))
         .unwrap_or_default();
@@ -134,7 +134,7 @@ fn notes(ui: &Workspace) -> Vec<Value> {
     }
 }
 
-fn note_option(ui: &Workspace, n: &Value) -> (Value, String) {
+pub(super) fn note_option(ui: &Workspace, n: &Value) -> (Value, String) {
     let status = ui.status.borrow();
     let name = space_name(&status, &n["space"]);
     (n["id"].clone(), format!("{}  ·  {name}", details::title(n)))
@@ -212,6 +212,10 @@ pub(super) fn move_note(ui: &Rc<Workspace>) {
     if note.is_null() || note["trashed"] == true {
         return;
     }
+    if note["series"].is_string() || note["journal"].is_string() {
+        ui.toast("Move the whole journal or recurring series instead");
+        return;
+    }
     if note["project"].is_string() {
         ui.toast("Remove this task from its project in Details before moving it");
         return;
@@ -235,6 +239,8 @@ pub(super) fn move_note(ui: &Rc<Workspace>) {
     }
     group.set_description(Some(if note["kind"] == "project" {
         "All project tasks move with it, including completed tasks. Links keep working."
+    } else if matches!(note["kind"].as_str(), Some("journal" | "series")) {
+        "All entries or occurrences move with this note. Existing links keep working."
     } else {
         "Existing links keep working on devices with the destination space."
     }));
@@ -295,7 +301,7 @@ pub(super) fn link(ui: &Rc<Workspace>) {
     });
 }
 
-fn date(group: &adw::PreferencesGroup, label: &str, value: &Value) -> adw::EntryRow {
+pub(super) fn date(group: &adw::PreferencesGroup, label: &str, value: &Value) -> adw::EntryRow {
     let row = adw::EntryRow::builder()
         .title(label)
         .text(value.as_str().unwrap_or_default())
@@ -332,7 +338,7 @@ fn date(group: &adw::PreferencesGroup, label: &str, value: &Value) -> adw::Entry
     row
 }
 
-fn optional(row: &adw::EntryRow) -> Value {
+pub(super) fn optional(row: &adw::EntryRow) -> Value {
     let value = row.text();
     if value.trim().is_empty() {
         Value::Null
@@ -346,6 +352,14 @@ pub(super) fn details(ui: &Rc<Workspace>) {
         return;
     }
     let note = ui.current.borrow().clone();
+    if note["trashed"] != true {
+        match note["kind"].as_str() {
+            Some("series") => return weekly::series(ui, Some(note)),
+            Some("journal") => return journal::configure(ui, Some(note)),
+            Some("entry") => return journal::write(ui, note["journal"].clone(), Some(note), None),
+            _ => {}
+        }
+    }
     if !matches!(note["kind"].as_str(), Some("task" | "project")) || note["trashed"] == true {
         return;
     }
@@ -362,7 +376,7 @@ pub(super) fn details(ui: &Rc<Workspace>) {
         },
     );
     let all = notes(ui);
-    let project = if note["kind"] == "task" {
+    let project = if note["kind"] == "task" && note["series"].is_null() {
         let options = all
             .iter()
             .filter(|n| {
@@ -463,7 +477,7 @@ pub(super) fn details(ui: &Rc<Workspace>) {
     );
     toggle(&mode);
     mode.connect_selected_notify(toggle);
-    let title = if project.is_some() {
+    let title = if note["kind"] == "task" {
         "Task details"
     } else {
         "Project details"

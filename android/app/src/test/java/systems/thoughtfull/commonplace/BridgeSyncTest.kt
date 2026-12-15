@@ -5,6 +5,7 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -108,6 +109,39 @@ class BridgeSyncTest {
             cli("complete", step.id)
             await { phone.get(step.id).completed }
             assertEquals(memo.id, phone.list("plan").single().id)
+        }
+    }
+
+    @Test fun weeklyRoutineAcrossDevices() = paired { phone ->
+        val rule = Rule("2032-01-31", "keep", 1, "month", 0, 0)
+        val series = phone.saveSeries(rule, "Monthly bills")
+        val task = phone.list(series = series.id).single()
+        val journal = phone.journal("Daily log", JSONArray("""[{"type":"number","label":"Hours"}]"""),
+            JSONArray("""[{"time":"00:00"}]"""))
+        val question = journal.questions.rows().single().getString("id")
+        val prompt = phone.prompts().single()
+        val entry = phone.entry(journal.id, "Offline entry", JSONObject().put(question, 7.5), prompt.date, prompt.id)
+        val memo = phone.create("memo", "Revision")
+        phone.call("save_filter", "name" to "Local", "filter" to JSONObject().put("kind", "memo"))
+        val rating = phone.rate(memo.id, "writing", "fruitful")
+        serve {
+            phone.call("sync")
+            cli("sync")
+            await { cli("list", "--series", series.id).getJSONArray("notes").length() == 1 }
+            val synced = cli("list", "--journal", journal.id).getJSONArray("notes").getJSONObject(0)
+            assertEquals(entry.id, synced.getString("id"))
+            assertEquals(7.5, synced.getJSONObject("answers").getDouble(question), 0.0)
+            assertEquals(0, cli("prompts").getJSONArray("prompts").length())
+            assertEquals(rating.reviewOn, cli("get", memo.id).getString("review-on"))
+            assertEquals(1, cli("history", memo.id).getJSONArray("history").length())
+            assertEquals(0, cli("filters").getJSONArray("filters").length())
+            cli("complete", task.id)
+            await { phone.list(series = series.id).size == 2 }
+            val next = phone.list(series = series.id).single { !it.completed }
+            assertEquals("2032-02-29", next.recurrenceOn)
+            val linuxIds = cli("list", "--series", series.id).getJSONArray("notes")
+            assertEquals(2, linuxIds.length())
+            assertTrue((0 until linuxIds.length()).any { linuxIds.getJSONObject(it).getString("id") == next.id })
         }
     }
 }

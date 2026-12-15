@@ -17,8 +17,8 @@ The Android profile supplies Gradle, JDK 17, SDK 36, NDK 28.2.13676358, cargo-nd
 - Open **Commonplace Dev** and tap **Capture**. You can also share plain text from another app, long-press the launcher icon for **Quick capture**, or add its tile from the Quick Settings editor.
 - **Save memo** writes to the device's default space even if you were browsing another space. This works offline. The first line supplies the title.
 - **Inbox** shows one queued note at a time. **Skip** leaves it queued for later. **Keep memo** or **Process** clears the flag. **Make task** and **Make project** also clear it and open the converted note.
-- **New** creates a memo, task or project directly in the device’s default space, outside Inbox. In a project, **Add task** creates the task in the project’s space.
-- **All** searches across kinds. Use the **All notes** menu to show just memos, tasks, projects or Trash. Markdown edits autosave. If a peer changed the body while you were typing, use **Save a copy in Inbox** to keep your draft.
+- **New** creates a memo, task, project, recurring task or journal directly in the device’s default space, outside Inbox. In a project, **Add task** creates the task in the project’s space.
+- **All** searches across kinds. Use the **All notes** menu to filter by note kind or see Trash. Markdown edits autosave. If a peer changed the body while you were typing, use **Save a copy in Inbox** to keep your draft.
 
 ## Work from a project
 
@@ -37,10 +37,33 @@ In the editor, select text and tap **Insert link** to use the selection as a Mar
 
 **Make a copy** gives the new note a separate ID. Copying a project starts its copied tasks incomplete. Archived notes stay searchable in **All**. To restore a trashed note, select **All → All notes → Trash**. Archiving and trashing a project also affect its tasks.
 
+## Recurring work
+
+Choose **New → Recurring task** or use **Add task** in a project and change the kind to **Recurring task**. Write the template, choose the first cycle and repeat interval, then check the preview. **Keep** preserves each missed task, **Jump** resumes on the next matching date, and **Interval** counts from completion or skip.
+
+The first task exists immediately. Leave both offsets blank for an undated task. To wait until the cycle date, set **Scheduled** to `0`. Negative numbers bring dates forward. A payment scheduled two days before the deadline uses `-2` for **Scheduled** and `0` for **Due**.
+
+Tap the checkbox to complete or skip an occurrence with an optional comment. Use **Edit details** on one occurrence to reschedule it. Follow its **Series** link to see previous tasks, edit the recurrence or change the template for future tasks. The series and its occurrences move together.
+
+## Journals
+
+Open **Journals → New journal**. Add reflection questions for Markdown headings and typed questions for numbers, scales, choices, yes/no, minutes, times or short text. Tap a question to edit it and use **Up** to reorder it. Add a daily prompt with one time, or set both **At** and **Until** to choose a random time within a window.
+
+- Open a journal and tap **New entry** to write at any time. Tap the date to backdate it. Unanswered questions may be left blank. An entry goes straight into its journal’s space.
+- **Journals** shows pending prompts. Answer, snooze for 15 minutes or skip. **Notify on this device** enables Android notifications for this device only. WorkManager checks roughly every 15 minutes even offline, and Android can delay checks to save power. The app also checks while open.
+- Use the **Journals** dropdown to switch to **Timeline** across journals. Inside one journal, **Daily chart** shows the most recent 14 recorded days. Numeric measurements use daily means. For choices and yes/no, select an answer to see daily counts.
+- **Questions & prompts** edits the journal for future entries. Older entries preserve their question labels and choices. Use **Edit answers and date** on an entry to change its values.
+
+## Spaced review
+
+Choose **More → Spaced review** or **Start a spaced review** in the GTD Review tab. Filter by text, kind, space, project or the notes linked from a particular note. Give the filter a name and tap **Save filter** to reuse it on this device. Scheduled, due and recurring tasks are excluded by default. The queue starts with the oldest due group and mixes new notes into today’s group.
+
+Edit Markdown while reviewing. In **Writing**, choose **Fruitful** to revisit sooner or **Unfruitful** for later. In **Learning**, choose **Easy** for later or **Hard** for sooner. Both update the same schedule. **Skip** leaves the schedule alone for this session. **Stop** saves your current edit and ends the session without a rating. On an individual note, use **Actions → Review history** or suspend and resume review.
+
 ## Pair with a Linux peer
 
 1. Start Commonplace on Linux and connect both devices to the same local network. On Linux, run `commonplace invite --qr` to invite the phone to the default space. For another space, supply its ID after `invite`.
-2. On Android open **Spaces & sync**, choose **Scan QR code**, and review the invite before tapping **Join**. You can also paste an invite. Keep it private. It grants access to the space once and expires in ten minutes.
+2. On Android open **More → Spaces & sync**, choose **Scan QR code**, and review the invite before tapping **Join**. You can also paste an invite. Keep it private. It grants access to the space once and expires in ten minutes.
 3. Check **Capture default** on the phone. Use **Make default** for the joined space if needed. You can also create a space on Android and use **Invite** to pair another device.
 4. Capture a memo offline and reconnect. Open the app or tap **Sync now**. Look for the note with `commonplace inbox`, then edit it with `commonplace edit ID 'Updated text'`. Check the updated note on the phone.
 
@@ -48,7 +71,7 @@ Data changes trigger sync while the process is running. WorkManager periodically
 
 ## Verify without a phone
 
-The JVM tests load the host Rust library through the generated Kotlin API. They check conversion, Markdown links, offline moves across restart, project tasks and the focused views. To also exercise offline capture, a restart of an isolated Linux service, Inbox delivery, a CLI edit and a project move between two paired spaces, build the current Linux binary first. Then run
+The JVM tests load the host Rust library through the generated Kotlin API. They check conversion, Markdown links, offline moves across restart, project tasks, focused views, recurrence, journal prompts and answers, saved filters and review schedules. To also exercise offline capture, a restart of an isolated Linux service, Inbox delivery, a CLI edit, a project move between two paired spaces, journal and review sync, and the next recurring task after completion on Linux, build the current Linux binary first. Then run
 
 ```sh
 COMMONPLACE_TEST_CLI="$PWD/target/debug/commonplace" \

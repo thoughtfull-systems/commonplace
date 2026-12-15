@@ -39,21 +39,25 @@ data class Note(
     val project: String?, val blocker: String?, val waiting: String?,
     val completed: Boolean, val planning: Boolean, val archived: Boolean, val trashed: Boolean,
     val links: List<String>, val section: String?, val completedOn: String?,
+    val series: String?, val recurrenceOn: String?, val skipped: Boolean, val comment: String?,
+    val recurrence: Rule?, val journal: String?, val entryOn: String?,
+    val questions: String, val prompts: String, val answers: String,
+    val suspended: Boolean, val reviewOn: String?, val reviewDate: String?,
 ) {
     val work get() = kind == "task" || kind == "project"
     val displayTitle get() = title.ifBlank { "Untitled" }
     val uri get() = "commonplace:note/$id"
 }
 
-private fun <T> JSONObject.objects(field: String, read: (JSONObject) -> T): List<T> {
+internal fun <T> JSONObject.objects(field: String, read: (JSONObject) -> T): List<T> {
     val items = getJSONArray(field)
     return List(items.length()) { read(items.getJSONObject(it)) }
 }
 
-private fun JSONObject.text(key: String) =
-    if (isNull(key)) null else getString(key).takeIf { it.isNotBlank() }
+internal fun JSONObject.text(key: String) =
+    if (isNull(key)) null else optString(key).takeIf { it.isNotBlank() }
 
-private fun JSONObject.note() = Note(
+internal fun JSONObject.note() = Note(
     getString("id"), getString("space"), getString("body"), getString("title"),
     getBoolean("inbox"), getLong("modified"), getString("version"),
     text("kind") ?: "memo", text("status") ?: "active", text("scheduled-on"), text("due-on"),
@@ -61,6 +65,11 @@ private fun JSONObject.note() = Note(
     optBoolean("completed"), optBoolean("planning"), optBoolean("archived"), optBoolean("trashed"),
     optJSONArray("links")?.let { values -> List(values.length()) { values.getString(it) } }.orEmpty(),
     text("section"), text("completed-on"),
+    text("series"), text("recurrence-on"), optBoolean("skipped"), text("comment"),
+    if (text("kind") == "series") Rule.read(this) else null, text("journal"), text("entry-on"),
+    optJSONArray("questions")?.toString() ?: "[]", optJSONArray("prompts")?.toString() ?: "[]",
+    optJSONObject("answers")?.toString() ?: "{}",
+    optBoolean("suspended"), text("review-on"), text("review-date"),
 )
 
 // Opening the database and all bridge calls run off the Android main thread.
@@ -76,7 +85,7 @@ class Library(directory: File) : AutoCloseable {
         reply
     }
 
-    suspend fun status(): Status = with(call("status")) {
+    suspend fun status(): Status = with(weekly("status")) {
         Status(
             getString("default"), getString("device"), getString("network"), getLong("generation"),
             objects("spaces") { space ->
@@ -89,8 +98,10 @@ class Library(directory: File) : AutoCloseable {
     suspend fun list(
         view: String = "all", space: String? = null, text: String = "",
         kind: String? = null, project: String? = null, backlinks: String? = null,
+        series: String? = null, journal: String? = null,
     ) = call("list", "today" to LocalDate.now().toString(), "view" to view, "space" to space, "query" to text.trim().ifEmpty { null },
-        "kind" to kind, "project" to project, "backlinks" to backlinks).objects("notes") { it.note() }
+        "kind" to kind, "project" to project, "backlinks" to backlinks,
+        "series" to series, "journal" to journal).objects("notes") { it.note() }
 
     suspend fun create(kind: String, body: String, project: String? = null) =
         call("create", "today" to LocalDate.now().toString(), "kind" to kind, "body" to body, "project" to project).note()
@@ -132,6 +143,7 @@ class Commonplace : Application() {
                 .build()
             shortcuts.addDynamicShortcuts(listOf(shortcut))
         }
+        scheduleRoutine(this)
         val request = PeriodicWorkRequestBuilder<SyncWorker>(15, TimeUnit.MINUTES)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .build()

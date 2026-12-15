@@ -71,9 +71,10 @@ including upcoming dates and waits.
 ## Find and read notes
 
 `list`, `search`, `inbox`, `execute`, `plan`, `review` and `backlinks ID` accept
-optional word prefixes. Combine them with `--kind memo|task|project`,
-`--space ID`, `--project ID` or `--backlinks ID`. Use `--today YYYY-MM-DD` to
-evaluate a view as of a date without changing any stored date. Use
+optional word prefixes. Combine them with `--kind memo|task|project|series|journal|entry`,
+`--space ID`, `--project ID`, `--series ID`, `--journal ID`, `--backlinks ID` or
+`--linked-from ID`. The last filter selects the targets of a note’s Markdown
+links. Use `--today YYYY-MM-DD` to evaluate a view as of a chosen date. Use
 `list --view trash` to see deleted items. Other views are `all`, `inbox`,
 `execute`, `plan` and `review`.
 
@@ -101,6 +102,124 @@ from any current project and move it to the destination first.
   `restore ID` leave independently archived or trashed tasks alone. Archived
   notes remain searchable.
 
+## Recurring tasks
+
+Preview a rule before saving it. For example, a utility bill recurs on the
+last day of long months and the nearest available day in shorter ones.
+
+```sh
+commonplace preview --mode keep --every 1 --unit month --start-on 2027-01-31 --count 4
+bill=$(commonplace series 'Pay utilities' --mode keep --every 1 --unit month \
+  --start-on 2027-01-31 --scheduled-offset -2 --due-offset 0)
+commonplace list --series "$bill"
+commonplace preview --id "$bill" --count 4
+```
+
+Choose a positive `--every` and a `--unit` of `day`, `week`, `month` or `year`.
+Add `--project ID` to create the series inside a project.
+
+- `keep` creates a task for each missed cycle.
+- `jump` skips missed dates and resumes on the original calendar pattern.
+- `interval` counts from the day you complete or skip an occurrence.
+
+Commonplace creates the first task immediately. Its recurrence date identifies
+the cycle. Use `--scheduled-offset 0` to defer work until that date or a
+negative number of days to start earlier. Omit both offsets for an undated
+task. Use `series --id SERIES --due-offset -` to clear a future due offset.
+
+Use `complete TASK --comment 'Paid early'` or `skip TASK --comment 'On holiday'`
+with an occurrence ID from `list --series SERIES`. Comments are optional.
+`update TASK --scheduled-on DATE` changes just that task. Use `edit SERIES TEXT`
+to change the Markdown copied into future tasks and `series --id SERIES --mode jump`
+to change the rule. The start date stays fixed. `preview` calculates future
+dates without adding tasks.
+
+## Journals
+
+This example uses `jq` to read a question ID and build a numeric answer.
+
+```sh
+log=$(commonplace journal 'Daily log' \
+  --questions '[{"label":"Reflections","type":"prose"},{"label":"Hours slept","type":"number"}]' \
+  --prompts '[{"time":"08:00"},{"time":"13:00","until":"17:00"}]')
+hours=$(commonplace --json draft "$log" | jq -r '.questions[1].id')
+answers=$(jq -nc --arg id "$hours" '{($id):7.5}')
+{ commonplace draft "$log"
+  printf '\nFinished the garden plan.\n'
+} | commonplace entry "$log" - --answers "$answers"
+commonplace list --journal "$log"
+```
+
+`draft JOURNAL` prints an editable Markdown template with headings for prose
+questions. `entry JOURNAL` uses that template if you omit the body. Use
+`--entry-on YYYY-MM-DD` on both commands for a backdated entry. Entries go in
+their journal’s space and skip Inbox. Use `list --kind entry` for all journals
+in date order.
+
+`--answers` takes a JSON object keyed by question ID. Leave any question
+unanswered by omitting its key. Supply a string for `text`, a number for
+`number`, minutes for `duration`, `"HH:MM"` for `time`, and `true` or `false`
+for `yes-no`. A `scale` question declares `min` and `max` and takes a number in
+that range. A `choice` question declares `choices` such as
+`[{"label":"Rain"},{"label":"Sun"}]`. Answer with the chosen ID from
+`--json draft JOURNAL`. Use `entry JOURNAL --id ENTRY --answers JSON` to
+replace the entire answer object. Include `--expected HASH` to check the
+Markdown version before changing an existing entry.
+
+`prompts [--space ID]` prints the journal ID, prompt occurrence ID, date,
+time and journal title. A schedule with `time` and `until` chooses a time
+inside that window each day. Act on a pending prompt with
+`entry JOURNAL --prompt PROMPT`, `snooze JOURNAL PROMPT MINUTES` or
+`skip-prompt JOURNAL PROMPT`.
+
+To edit a journal definition, read its current arrays with `--json get JOURNAL`.
+Keep the generated IDs on existing questions, choices and prompts. Pass the
+revised arrays to `journal --id JOURNAL --questions JSON --prompts JSON`.
+Existing entries keep their original questions.
+
+## Spaced review
+
+```sh
+collection=$(commonplace create memo 'Writing this month')
+draft=$(commonplace create memo 'How I plan a winter garden')
+commonplace link "$collection" "$draft"
+commonplace save-filter Drafts --linked-from "$collection" --kind memo
+commonplace spaced --saved Drafts
+commonplace session --saved Drafts --mode writing
+```
+
+`spaced` lists due notes. `session` starts an interactive review. Both accept
+word prefixes, `--linked-from ID`, `--backlinks ID`, `--kind KIND`, `--space ID`,
+`--project ID`, `--journal ID`, `--series ID` and `--include-dated`. Inbox,
+completed, archived and trashed items stay out. Include dated tasks explicitly
+to review scheduled, due or recurring work. Use `--saved NAME` in place of
+a filter. `filters` and `delete-filter NAME` manage this device’s saved filters.
+
+A session holds one shuffled queue, oldest due day first. The prompt shows
+elapsed time, progress and the current review date. Enter a key and press
+Return. Writing is the default. Use `--mode learning` to start in learning mode.
+
+| Key | Writing | Learning |
+| --- | --- | --- |
+| `1` | Fruitful, sooner | Easy, later |
+| `2` | Skip this session | Skip this session |
+| `3` | Unfruitful, later | Hard, sooner |
+
+Use `m` to switch modes, `r` to reload the note or `q` to stop. Press `e` to
+open a draft with `VISUAL` or `EDITOR`. Set the variable to an executable
+that waits until you finish editing. The CLI checks the original version
+before saving and keeps the draft if another edit intervened.
+
+For scripts, use `--json spaced` once to fix the session order, then
+`rate ID fruitful|unfruitful|easy|hard` for each rating. To skip, continue
+without rating. All filters and modes share one schedule and `history ID`.
+`suspend ID` pauses review everywhere until `resume ID`.
+
+Use `--today YYYY-MM-DD` on routine commands that evaluate dates. Prompt
+listing, snoozing and skipping also accept `--now-time HH:MM`. Date overrides
+can create actual recurring tasks or record ratings. Use an isolated
+`COMMONPLACE_HOME` for experiments.
+
 ## Scripting
 
 Use `--json` before the command to get structured results. For example,
@@ -117,4 +236,6 @@ guarded editing example and response fields.
 The CLI connects to the local desktop or headless instance, starting one if
 needed. Set `COMMONPLACE_HOME` to isolate another library. To run the
 command-line workflow test against a built executable in a disposable home,
-use `python3 tests/follow_through.py target/debug/commonplace`.
+use `python3 tests/follow_through.py target/debug/commonplace`. Run
+`python3 tests/weekly.py target/debug/commonplace` for recurrence, journals
+and spaced review. The [weekly API](weekly.md) describes their response fields.

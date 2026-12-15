@@ -24,11 +24,26 @@ fn duplicate(doc: &LoroDoc, key: &str, original: &LoroMap) -> Result<LoroMap> {
 }
 
 impl Store {
-    fn group(&self, key: &str) -> Result<(String, Vec<String>)> {
+    pub(super) fn group(&self, key: &str) -> Result<(String, Vec<String>)> {
         let (source, map) = self.find(key)?;
         let mut keys = vec![key.to_owned()];
-        if string(&map, "kind").as_deref() == Some("project") {
-            keys.extend(self.members(source, key));
+        if let Some(kind @ ("project" | "journal" | "series")) = string(&map, "kind").as_deref() {
+            let doc = &self.spaces[source].doc;
+            // Preserve the original task order when assigning IDs to a copy.
+            if kind == "project" {
+                keys.extend(self.members(source, key));
+            }
+            for k in doc.get_map("notes").keys() {
+                let Some(child) = map_for(doc, k.as_str()) else {
+                    continue;
+                };
+                if kind == "project" && string(&child, "kind").as_deref() != Some("series") {
+                    continue;
+                }
+                if string(&child, kind).as_deref() == Some(key) {
+                    keys.push(k.to_string());
+                }
+            }
         }
         Ok((source.to_owned(), keys))
     }
@@ -41,7 +56,11 @@ impl Store {
         if source == destination {
             return Err("Already in that space".into());
         }
-        if self.note(key)?["project"].is_string() {
+        let note = self.note(key)?;
+        if note["journal"].is_string() || note["series"].is_string() {
+            return Err("Move the parent journal or series instead".into());
+        }
+        if note["project"].is_string() {
             return Err("Remove this task from its project or move the whole project".into());
         }
         // Check before writing the marker. A destination still awaiting the
@@ -149,7 +168,13 @@ impl Store {
     }
 
     pub(super) fn copy_group(&mut self, key: &str) -> Result<String> {
-        let (space, keys) = self.group(key)?;
+        let (space, mut keys) = self.group(key)?;
+        keys.retain(|k| {
+            k == key
+                || self
+                    .note(k)
+                    .is_ok_and(|n| n["series"].is_null() && n["journal"].is_null())
+        });
         let ids: BTreeMap<_, _> = keys.iter().map(|k| (k.clone(), id())).collect();
         let new_keys: Vec<_> = ids.values().cloned().collect();
         self.spaces
@@ -160,6 +185,15 @@ impl Store {
                     let old = map_for(doc, k).ok_or("Copy source unavailable")?;
                     let new = duplicate(doc, &ids[k], &old)?;
                     for name in [
+                        "review-on",
+                        "memory",
+                        "suspended",
+                        "series",
+                        "recurrence-on",
+                        "cycle",
+                        "skipped",
+                        "comment",
+                        "prompt",
                         "move-token",
                         "move-depth",
                         "completed-on",
@@ -172,6 +206,13 @@ impl Store {
                         "trashed",
                     ] {
                         new.delete(name)?;
+                    }
+                    for name in old.keys() {
+                        if name.as_str().starts_with("review:")
+                            || name.as_str().starts_with("prompt:")
+                        {
+                            new.delete(name.as_str())?;
+                        }
                     }
                     for name in ["blocked-by", "project"] {
                         if let Some(link) = string(&old, name)

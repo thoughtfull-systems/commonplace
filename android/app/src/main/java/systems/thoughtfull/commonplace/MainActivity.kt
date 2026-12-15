@@ -44,6 +44,7 @@ class MainActivity : ComponentActivity() {
                     (application as Commonplace).library,
                     link.takeIf { it.startsWith("commonplace:note/") }?.substringAfter('/'),
                     link.takeIf { it.startsWith("commonplace:join/") },
+                    intent.getStringExtra("prompt"),
                 )
             }
         }
@@ -51,7 +52,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun ColumnScope.LibraryScreen(library: Library, initialNote: String?, invitation: String?) {
+private fun ColumnScope.LibraryScreen(library: Library, initialNote: String?, invitation: String?, prompt: String?) {
     var status by remember { mutableStateOf<Status?>(null) }
     var history by rememberSaveable { mutableStateOf(listOfNotNull(initialNote)) }
     var settings by rememberSaveable { mutableStateOf(invitation != null) }
@@ -89,22 +90,44 @@ private fun ColumnScope.LibraryScreen(library: Library, initialNote: String?, in
         return
     }
 
+    var hub by rememberSaveable { mutableStateOf(if (prompt == null) "" else "journals") }
+    var reviewSpace by rememberSaveable { mutableStateOf<String?>(null) }
+    var prompts by remember { mutableStateOf(emptyList<Prompt>()) }
+    var refresh by remember { mutableIntStateOf(0) }
+    LaunchedEffect(state.generation, refresh, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                try {
+                    prompts = library.prompts()
+                    clearResolved(context, prompts)
+                } catch (e: IllegalStateException) { failure = e.message }
+                delay(30_000)
+            }
+        }
+    }
     val note = history.lastOrNull()
     val sessions = rememberSaveableStateHolder()
+    BackHandler(enabled = hub.isNotEmpty()) { hub = "" }
     BackHandler(enabled = settings) { settings = false }
     when {
         settings -> Spaces(library, state, invitation, { status = it }) { settings = false }
         note != null -> key(note) {
             Editor(library, note, state, open = { history = history + it }, done = { history = history.dropLast(1) })
         }
+        hub == "journals" -> sessions.SaveableStateProvider("journals") {
+            JournalHub(library, state, prompts, { refresh++ }, prompt, { history = listOf(it) }) { hub = "" }
+        }
+        hub == "spaced" -> SpacedReview(library, state, reviewSpace) { hub = "" }
         else -> sessions.SaveableStateProvider("browser") {
-            Browser(library, state, { history = listOf(it) }, { settings = true })
+            Browser(library, state, { history = listOf(it) }, { settings = true }, prompts.size,
+                { hub = "journals" }, { reviewSpace = it; hub = "spaced" })
         }
     }
 }
 
 @Composable
-private fun Browser(library: Library, status: Status, edit: (String) -> Unit, settings: () -> Unit) {
+private fun Browser(library: Library, status: Status, edit: (String) -> Unit, settings: () -> Unit,
+                    duePrompts: Int, journals: () -> Unit, spaced: (String?) -> Unit) {
     val context = LocalContext.current
     var view by rememberSaveable { mutableStateOf("inbox") }
     val inbox = view == "inbox"
@@ -115,6 +138,9 @@ private fun Browser(library: Library, status: Status, edit: (String) -> Unit, se
         "Memos" -> "memo"
         "Tasks" -> "task"
         "Projects" -> "project"
+        "Series" -> "series"
+        "Journals" -> "journal"
+        "Entries" -> "entry"
         else -> null
     } else null
     val effectiveView = if (view == "all" && filter == "Trash") "trash" else view
@@ -127,6 +153,13 @@ private fun Browser(library: Library, status: Status, edit: (String) -> Unit, se
     var retry by remember { mutableIntStateOf(0) }
     var skipped by rememberSaveable(space) { mutableStateOf(listOf<String>()) }
     val process = rememberAction()
+    var finishing by remember { mutableStateOf<Note?>(null) }
+    finishing?.let { task ->
+        FinishOccurrence(task, { finishing = null }) { skip, comment ->
+            finishing = null
+            process { library.finish(task.id, skip, comment); retry++ }
+        }
+    }
     val scope = space?.takeIf { id -> status.spaces.any { it.id == id } }
     var day by remember { mutableStateOf(LocalDate.now()) }
     LaunchedEffect(Unit) {
@@ -157,7 +190,10 @@ private fun Browser(library: Library, status: Status, edit: (String) -> Unit, se
     }
 
     Heading(stringResource(R.string.app_name)) {
-        TextButton(onClick = settings) { Text("Spaces & sync") }
+        TextButton(onClick = journals) { Text(if (duePrompts == 0) "Journals" else "Journals · $duePrompts") }
+        Choice("More", listOf("Spaced review", "Spaces & sync")) {
+            if (it == "Spaced review") spaced(scope) else settings()
+        }
     }
     Row(
         Modifier.fillMaxWidth().padding(start = 10.dp, end = 18.dp, bottom = 12.dp),
@@ -190,9 +226,14 @@ private fun Browser(library: Library, status: Status, edit: (String) -> Unit, se
             }
         }
     }
+    if (view == "review") {
+        TextButton(onClick = { spaced(scope) }, modifier = Modifier.fillMaxWidth()) {
+            Text("Start a spaced review")
+        }
+    }
     if (view == "all") {
         Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Choice(filter, listOf("All notes", "Memos", "Tasks", "Projects", "Trash")) { filter = it }
+            Choice(filter, listOf("All notes", "Memos", "Tasks", "Projects", "Series", "Journals", "Entries", "Trash")) { filter = it }
             OutlinedTextField(search, { search = it }, Modifier.weight(1f),
                 singleLine = true, placeholder = { Text("Search") }, shape = RoundedCornerShape(16.dp),
                 trailingIcon = { if (search.isNotEmpty()) TextButton(onClick = { search = "" }) { Text("Clear") } })
@@ -240,7 +281,7 @@ private fun Browser(library: Library, status: Status, edit: (String) -> Unit, se
                         }
                     }
                 }
-                if (note.kind == "memo" || note.kind == "task") {
+                if (note.kind == "memo" || (note.kind == "task" && note.series == null)) {
                     Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         val kinds = if (note.kind == "memo") listOf("task", "project") else listOf("project")
                         kinds.forEach { kind ->
@@ -284,8 +325,11 @@ private fun Browser(library: Library, status: Status, edit: (String) -> Unit, se
                 Row(Modifier.fillMaxWidth().clickable { edit(note.id) }.padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     if (note.work && !note.trashed) Checkbox(
-                        checked = note.completed, enabled = !process.busy,
-                        onCheckedChange = { process { library.update(note.id, "completed" to it); retry++ } },
+                        checked = note.completed, enabled = !process.busy && !note.skipped && !(note.series != null && note.completed),
+                        onCheckedChange = {
+                            if (note.series == null) process { library.update(note.id, "completed" to it); retry++ }
+                            else finishing = note
+                        },
                     )
                     Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
                         Label(note.kind.caption() + "  ·  " + status.spaceName(note.space))

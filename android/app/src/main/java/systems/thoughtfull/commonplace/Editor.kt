@@ -34,6 +34,8 @@ fun TextFieldValue.withLink(target: Note): TextFieldValue {
 fun Editor(library: Library, id: String, status: Status, open: (String) -> Unit, done: () -> Unit) {
     var note by remember { mutableStateOf<Note?>(null) }
     var members by remember { mutableStateOf(emptyList<Note>()) }
+    var preview by remember { mutableStateOf(emptyList<String>()) }
+    var finishing by remember { mutableStateOf<Note?>(null) }
     var backlinks by remember { mutableStateOf(emptyList<Note>()) }
     var related by remember { mutableStateOf(emptyMap<String, Note>()) }
     var draft by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
@@ -54,9 +56,15 @@ fun Editor(library: Library, id: String, status: Status, open: (String) -> Unit,
             }
             note = latest
             error = null
-            members = if (latest.kind == "project") library.list(project = id) else emptyList()
+            members = when (latest.kind) {
+                "project" -> library.list(project = id)
+                "journal" -> library.list(journal = id)
+                "series" -> library.list(series = id)
+                else -> emptyList()
+            }
+            if (latest.kind == "series") preview = library.preview(id = id)
             backlinks = library.list(backlinks = id)
-            val refs = latest.links + listOfNotNull(latest.project, latest.blocker) + members.mapNotNull { it.blocker }
+            val refs = latest.links + listOfNotNull(latest.project, latest.blocker, latest.journal, latest.series) + members.mapNotNull { it.blocker }
             related = library.resolve(refs)
         } catch (e: CancellationException) {
             throw e
@@ -110,7 +118,7 @@ fun Editor(library: Library, id: String, status: Status, open: (String) -> Unit,
                 if (current.kind == "memo") option("Make task") {
                     perform { note = library.convert(id, "task") }
                 }
-                if (current.kind == "memo" || current.kind == "task") option("Make project") {
+                if (current.kind == "memo" || (current.kind == "task" && current.series == null)) option("Make project") {
                     perform { note = library.convert(id, "project") }
                 }
                 option(if (current.inbox) "Process" else "Send to Inbox") {
@@ -118,6 +126,11 @@ fun Editor(library: Library, id: String, status: Status, open: (String) -> Unit,
                 }
                 option(if (current.planning) "Remove from Plan" else "Add to Plan") {
                     change("planning" to !current.planning)
+                }
+                HorizontalDivider()
+                option("Review history") { dialog = "history" }
+                option(if (current.suspended) "Resume spaced review" else "Suspend spaced review") {
+                    perform { library.weekly("suspend", "id" to id, "suspended" to !current.suspended) }
                 }
                 HorizontalDivider()
                 option("Move to space") { dialog = "move" }
@@ -148,10 +161,18 @@ fun Editor(library: Library, id: String, status: Status, open: (String) -> Unit,
                     Button(enabled = !action.busy, onClick = { change("trashed" to false) }) { Text("Restore from Trash") }
                 } else if (current.work) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(current.completed, enabled = !action.busy, onCheckedChange = { change("completed" to it) })
-                        Text(if (current.completed) "Completed" else current.status.caption(),
+                        Checkbox(current.completed, enabled = !action.busy && !current.skipped && !(current.series != null && current.completed),
+                            onCheckedChange = { if (current.series == null) change("completed" to it) else finishing = current })
+                        Text(if (current.skipped) "Skipped" else if (current.completed) "Completed" else current.status.caption(),
                             Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                         TextButton(enabled = !action.busy, onClick = { dialog = "details" }) { Text("Edit details") }
+                    }
+                }
+                current.journal?.let { key -> Reference("Journal", related[key]) { navigate(key) } }
+                current.series?.let { key ->
+                    Reference("Series", related[key]) { navigate(key) }
+                    if (!current.completed && !current.skipped && !current.trashed) {
+                        OutlinedButton(enabled = !action.busy, onClick = { finishing = current }) { Text("Complete or skip") }
                     }
                 }
                 val summary = current.summary(related[current.blocker])
@@ -177,6 +198,37 @@ fun Editor(library: Library, id: String, status: Status, open: (String) -> Unit,
                     if (!current.trashed) TextButton(onClick = { dialog = "link" }) { Text("Insert link") }
                 }
             }
+            if (current.kind == "entry" && !current.trashed) item {
+                current.answerLabels().forEach { Text(it, Modifier.padding(vertical = 4.dp)) }
+                OutlinedButton(onClick = { perform { dialog = "answers" } }) { Text("Edit answers and date") }
+            }
+            if (current.kind == "journal" && !current.trashed) {
+                item {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        TextButton(onClick = { perform { dialog = "questions" } }) { Text("Questions & prompts") }
+                        Button(enabled = !current.archived, onClick = { perform { dialog = "entry" } }) { Text("New entry") }
+                    }
+                    if (members.isNotEmpty()) JournalTrends(members)
+                    SectionTitle("Entries")
+                    if (members.isEmpty()) Label("No entries yet")
+                }
+                itemsIndexed(members, key = { _, entry -> entry.id }) { _, entry ->
+                    EntryRow(entry, null) { navigate(entry.id) }
+                }
+            }
+            if (current.kind == "series" && !current.trashed) {
+                item {
+                    val rule = current.recurrence
+                    if (rule != null) Text(rule.mode.caption() + "  ·  Every ${rule.every} ${rule.unit}(s)")
+                    TextButton(onClick = { perform { dialog = "series" } }) { Text("Edit recurrence") }
+                    Label("Future cycles  ·  " + preview.joinToString("  ·  "))
+                    SectionTitle("Occurrences")
+                }
+                itemsIndexed(members, key = { _, task -> task.id }) { _, task ->
+                    MemberRow(task, related[task.blocker], !action.busy, 0, 1, { navigate(task.id) },
+                        { finishing = task }, {})
+                }
+            }
             if (current.kind == "project" && !current.trashed) {
                 item {
                     HorizontalDivider()
@@ -189,7 +241,8 @@ fun Editor(library: Library, id: String, status: Status, open: (String) -> Unit,
                 }
                 itemsIndexed(members, key = { _, task -> task.id }) { index, task ->
                     MemberRow(task, related[task.blocker], !action.busy, index, members.size, { navigate(task.id) },
-                        { perform { library.update(task.id, "completed" to !task.completed) } },
+                        { if (task.series == null) perform { library.update(task.id, "completed" to !task.completed) }
+                          else finishing = task },
                         { perform { library.reorder(task.id, it) } })
                 }
             }
@@ -213,7 +266,24 @@ fun Editor(library: Library, id: String, status: Status, open: (String) -> Unit,
                 }
             }
         }
+        finishing?.let { task ->
+            FinishOccurrence(task, { finishing = null }) { skip, comment ->
+                finishing = null
+                perform { library.finish(task.id, skip, comment) }
+            }
+        }
         when (dialog) {
+            "history" -> ReviewHistory(library, current) { dialog = null }
+            "series" -> SeriesForm(library, current, null, current.body, { dialog = null }) { dialog = null; refresh++ }
+            "questions" -> JournalForm(library, current, current.body, { dialog = null }) { dialog = null; refresh++ }
+            "entry" -> EntryForm(library, id, cancel = { dialog = null }) { dialog = null; open(it.id) }
+            "answers" -> EntryForm(library, current.journal.orEmpty(), current, cancel = { dialog = null }) {
+                draft = TextFieldValue(it.body)
+                baseVersion = it.version
+                note = it
+                dialog = null
+                refresh++
+            }
             "details" -> WorkDetails(library, status, current, related, cancel = { dialog = null }) { fields ->
                 dialog = null
                 if (fields.isNotEmpty()) change(*fields.toTypedArray())
@@ -232,7 +302,12 @@ fun Editor(library: Library, id: String, status: Status, open: (String) -> Unit,
             }
             "trash" -> AlertDialog(
                 onDismissRequest = { dialog = null },
-                title = { Text(if (current.kind == "project") "Trash project and tasks?" else "Trash this note?") },
+                title = { Text(when (current.kind) {
+                    "project" -> "Trash project and tasks?"
+                    "series" -> "Trash series and occurrences?"
+                    "journal" -> "Trash journal and entries?"
+                    else -> "Trash this note?"
+                }) },
                 text = { Text("You can restore it from All → Trash.") },
                 confirmButton = {
                     TextButton(onClick = {
@@ -274,7 +349,7 @@ private fun MemberRow(
     var menu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().clickable(onClick = open).padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Checkbox(task.completed, enabled = enabled, onCheckedChange = { toggle() })
+        Checkbox(task.completed, enabled = enabled && !task.skipped && !(task.series != null && task.completed), onCheckedChange = { toggle() })
         Column(Modifier.weight(1f)) {
             Text(task.displayTitle, maxLines = 2, overflow = TextOverflow.Ellipsis)
             task.summary(blocking).takeIf { it.isNotEmpty() }?.let { Label(it) }
@@ -298,10 +373,14 @@ private fun MoveNote(note: Note, status: Status, cancel: () -> Unit, move: (Stri
         text = {
             val options = status.spaces.filter { it.id != note.space }
             when {
+                note.series != null -> Text("Move the series to take all its occurrences with it.")
+                note.journal != null -> Text("Move the journal to take all its entries with it.")
                 note.project != null -> Text("Clear the project in Edit details first, or move the entire project.")
                 options.isEmpty() -> Text("Create or join another space in Spaces & sync first.")
                 else -> LazyColumn {
                     if (note.kind == "project") item { Text("All tasks move with the project.") }
+                    if (note.kind == "series") item { Text("All occurrences move with the series.") }
+                    if (note.kind == "journal") item { Text("All entries move with the journal.") }
                     itemsIndexed(options) { _, target ->
                         TextButton(onClick = { move(target.id) }) {
                             Text(target.name + "  ·  " + target.id.take(8))

@@ -176,3 +176,27 @@ with ExitStack() as stack:
     assert server.call("get", reference)["space"] == personal
     server.call("get", uri, fail=True)
     print("Offline project move preserved links and completed tasks. A source-only peer lost access.")
+
+    # Share the note's schedule and structured data, keeping filters local.
+    desktop.call("save-filter", "Working drafts", "--kind", "memo")
+    rated = desktop.call("rate", reference, "fruitful")
+    journal = desktop.call("journal", "Garden log", "--prompts", '[{"time":"01:00"}]',
+                           "--questions", '[{"type":"text","label":"Seeds"}]')
+    series = desktop.call("series", "Order seeds", "--project", project, "--unit", "year",
+                          "--mode", "jump")["id"]
+    wait_for(lambda: len(phone.call("list", "--series", series)["notes"]) == 1, 40)
+    wait_for(lambda: phone.call("get", reference).get("review-on") == rated["review-on"], 40)
+    assert not phone.call("filters")["filters"]
+    assert phone.call("history", reference)["history"][0]["response"] == "fruitful"
+    prompt, = phone.call("prompts", "--now-time", "09:00", "--today", "2032-01-15")["prompts"]
+    answers = {journal["questions"][0]["id"]: "Parsnips"}
+    entry = phone.call("entry", journal["id"], "--answers", json.dumps(answers),
+                       "--prompt", prompt["id"], "--today", "2032-01-15")
+    first, = phone.call("list", "--series", series)["notes"]
+    phone.call("skip", first["id"], "--comment", "Seeds left over")
+    wait_for(lambda: len(desktop.call("list", "--series", series)["notes"]) == 2, 40)
+    wait_for(lambda: server.call("search", "Parsnips")["notes"] == [entry], 40)
+    assert not server.call("prompts", "--now-time", "10:00", "--today", "2032-01-15")["prompts"]
+    assert desktop.call("get", first["id"])["comment"] == "Seeds left over"
+    assert desktop.call("list", "--series", series) == phone.call("list", "--series", series)
+    print("Reviews, journal answers, prompt status and recurring tasks synced. Filters stayed local.")

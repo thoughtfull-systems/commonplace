@@ -103,6 +103,8 @@ pub(super) fn scroll(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
 pub(super) struct Layout {
     pub split: adw::OverlaySplitView,
     pub scope: gtk::DropDown,
+    pub kind: gtk::DropDown,
+    pub routines: weekly::Routines,
     pub search: gtk::SearchEntry,
     pub modes: Vec<gtk::ToggleButton>,
     pub panel: details::Panel,
@@ -174,7 +176,14 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
     tabs[0].set_active(true);
     let controls = gtk::Box::new(Vertical, 10);
     inset(&controls, 14, 12);
-    controls.append(&scope);
+    let filters = gtk::Box::new(Horizontal, 6);
+    let kind = gtk::DropDown::from_strings(&weekly::KINDS);
+    kind.set_tooltip_text(Some("Filter by note kind"));
+    kind.set_visible(false);
+    scope.set_hexpand(true);
+    filters.append(&scope);
+    filters.append(&kind);
+    controls.append(&filters);
     controls.append(&search);
     controls.append(&modes);
 
@@ -212,7 +221,11 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
         "Sync now (F5)",
         "win.sync",
     ));
-    panel.add_bottom_bar(&footer);
+    let routines = weekly::Routines::new();
+    let bottom = gtk::Box::new(Vertical, 0);
+    bottom.append(&routines.actions);
+    bottom.append(&footer);
+    panel.add_bottom_bar(&bottom);
 
     let toolbar = adw::HeaderBar::new();
     let heading = label("", "heading");
@@ -308,6 +321,8 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
         Layout {
             split,
             scope,
+            kind,
+            routines,
             search,
             modes: tabs,
             panel: panel_controls,
@@ -428,6 +443,9 @@ impl Layout {
                 Some("task") if note["completed"] == true => "emblem-ok-symbolic",
                 Some("task") => "checkbox-symbolic",
                 Some("project") => "folder-symbolic",
+                Some("series") => "media-playlist-repeat-symbolic",
+                Some("journal") => "accessories-text-editor-symbolic",
+                Some("entry") => "x-office-calendar-symbolic",
                 _ => "text-x-generic-symbolic",
             };
             let kind = gtk::Image::from_icon_name(icon);

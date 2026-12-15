@@ -40,7 +40,21 @@ impl Core {
             return self.network.join(field(req, "ticket")?);
         }
         let mut db = self.db.lock().map_err(|_| "Library unavailable")?;
+        if matches!(op, "list" | "queue" | "status") && db.catch_up(req)? {
+            self.network.wake();
+        }
         match op {
+            "preview" => db.preview(req),
+            "prompts" => db.prompts(req),
+            "draft" => db.draft(req),
+            "queue" => db.queue(req),
+            "history" => db.history(req),
+            "filters" | "save_filter" | "delete_filter" => db.filters(op, req),
+            "prompt" => {
+                db.prompt(req)?;
+                self.network.wake();
+                Ok(json!({"ok":true}))
+            }
             "status" => Ok(db.status()),
             "sync" => {
                 self.network.wake();
@@ -53,7 +67,7 @@ impl Core {
             "list" => db.list(req),
             "get" => db.note(field(req, "id")?),
             "capture" | "edit" | "process" | "create" | "convert" | "update" | "move" | "copy"
-            | "reorder" => {
+            | "reorder" | "series" | "skip" | "journal" | "entry" | "rate" | "suspend" => {
                 let note = db.write(op, req)?;
                 self.network.wake();
                 Ok(note)

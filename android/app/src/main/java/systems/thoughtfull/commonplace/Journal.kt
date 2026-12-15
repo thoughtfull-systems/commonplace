@@ -1,0 +1,383 @@
+package systems.thoughtfull.commonplace
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import java.time.LocalDate
+import java.time.LocalTime
+import org.json.JSONArray
+import org.json.JSONObject
+
+private val types = mapOf("prose" to "Reflection", "text" to "Short text", "number" to "Number",
+    "yes-no" to "Yes or no", "scale" to "Scale", "duration" to "Duration", "time" to "Time", "choice" to "Choice")
+
+private fun String.replaceRow(index: Int, item: JSONObject?): String {
+    val items = rows().toMutableList()
+    when {
+        item == null -> items.removeAt(index)
+        index == items.size -> items.add(item)
+        else -> items[index] = item
+    }
+    return JSONArray(items).toString()
+}
+
+@Composable
+fun JournalForm(library: Library, existing: Note?, initial: String, cancel: () -> Unit, saved: (Note) -> Unit) {
+    var title by rememberSaveable { mutableStateOf(initial) }
+    var questions by rememberSaveable { mutableStateOf(existing?.questions ?: "[]") }
+    var prompts by rememberSaveable { mutableStateOf(existing?.prompts ?: "[]") }
+    var editing by rememberSaveable { mutableStateOf<Int?>(null) }
+    val action = rememberAction()
+    Form(if (existing == null) "New journal" else "Questions and prompts", action, cancel, {
+        action {
+            saved(library.journal(title.takeIf { existing == null }, JSONArray(questions), JSONArray(prompts), existing?.id))
+        }
+    }, ready = existing != null || title.isNotBlank()) {
+        if (existing == null) OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(),
+            label = { Text("Journal title and description") }, maxLines = 5)
+        Text("Questions", style = MaterialTheme.typography.titleMedium)
+        Label("Reflections create Markdown headings. Other questions store individual answers.")
+        val rows = questions.rows()
+        rows.forEachIndexed { index, q ->
+            Row(Modifier.fillMaxWidth().clickable { editing = index }, verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(q.getString("label"))
+                    Label(types[q.getString("type")].orEmpty())
+                }
+                if (index > 0) TextButton(onClick = {
+                    val ordered = rows.toMutableList()
+                    ordered.add(index - 1, ordered.removeAt(index))
+                    questions = JSONArray(ordered).toString()
+                }) { Text("Up") }
+                TextButton(onClick = { questions = questions.replaceRow(index, null) }) { Text("Remove") }
+            }
+        }
+        OutlinedButton(onClick = { editing = rows.size }) { Text("Add question") }
+        HorizontalDivider()
+        Text("Daily prompts", style = MaterialTheme.typography.titleMedium)
+        Label("Use 24-hour time. Add an end time for a random prompt within that window.")
+        prompts.rows().forEachIndexed { index, prompt ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(prompt.optString("time"), {
+                    prompts = prompts.replaceRow(index, prompt.put("time", it))
+                }, Modifier.weight(1f), singleLine = true, label = { Text("At") })
+                OutlinedTextField(prompt.text("until").orEmpty(), {
+                    if (it.isBlank()) prompt.remove("until") else prompt.put("until", it)
+                    prompts = prompts.replaceRow(index, prompt)
+                }, Modifier.weight(1f), singleLine = true, label = { Text("Until") })
+                TextButton(onClick = { prompts = prompts.replaceRow(index, null) }) { Text("Remove") }
+            }
+        }
+        OutlinedButton(onClick = {
+            prompts = prompts.replaceRow(prompts.rows().size, JSONObject().put("time", "08:00"))
+        }) { Text("Add prompt") }
+    }
+    editing?.let { index ->
+        QuestionForm(questions.rows().getOrNull(index), { editing = null }) {
+            questions = questions.replaceRow(index, it)
+            editing = null
+        }
+    }
+}
+
+@Composable
+private fun QuestionForm(original: JSONObject?, cancel: () -> Unit, saved: (JSONObject) -> Unit) {
+    var label by rememberSaveable { mutableStateOf(original?.text("label").orEmpty()) }
+    var type by rememberSaveable { mutableStateOf(original?.text("type") ?: "prose") }
+    var min by rememberSaveable { mutableStateOf(original?.text("min") ?: "1") }
+    var max by rememberSaveable { mutableStateOf(original?.text("max") ?: "5") }
+    var options by rememberSaveable { mutableStateOf(original?.optJSONArray("choices")?.toString() ?: "[]") }
+    val action = rememberAction()
+    Form("Question", action, cancel, {
+        action {
+            val q = JSONObject().put("label", label.trim()).put("type", type)
+            original?.text("id")?.let { q.put("id", it) }
+            if (type == "scale") {
+                q.put("min", min.toIntOrNull() ?: error("Enter a whole minimum."))
+                q.put("max", max.toIntOrNull() ?: error("Enter a whole maximum."))
+            }
+            if (type == "choice") q.put("choices", JSONArray(options))
+            saved(q)
+        }
+    }, ready = label.isNotBlank()) {
+        OutlinedTextField(label, { label = it }, Modifier.fillMaxWidth(), label = { Text("Question") }, singleLine = true)
+        if (original == null) Choice(types.getValue(type), types.values.toList()) { selected ->
+            type = types.entries.first { it.value == selected }.key
+        } else Label(types[type].orEmpty())
+        if (type == "scale") Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(min, { min = it }, Modifier.weight(1f), label = { Text("Minimum") }, singleLine = true)
+            OutlinedTextField(max, { max = it }, Modifier.weight(1f), label = { Text("Maximum") }, singleLine = true)
+        }
+        if (type == "choice") {
+            options.rows().forEachIndexed { i, choice ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(choice.optString("label"), {
+                        options = options.replaceRow(i, choice.put("label", it))
+                    }, Modifier.weight(1f), label = { Text("Choice ${i + 1}") }, singleLine = true)
+                    TextButton(onClick = { options = options.replaceRow(i, null) }) { Text("Remove") }
+                }
+            }
+            OutlinedButton(onClick = {
+                options = options.replaceRow(options.rows().size, JSONObject().put("label", ""))
+            }) { Text("Add choice") }
+        }
+    }
+}
+
+internal fun typedAnswers(questions: List<JSONObject>, text: JSONObject): JSONObject {
+    val answers = JSONObject()
+    for (q in questions) {
+        val key = q.getString("id")
+        val input = text.text(key)?.trim() ?: continue
+        val label = q.getString("label")
+        val answer: Any = when (q.getString("type")) {
+            "prose" -> continue
+            "number", "scale", "duration" -> input.toDoubleOrNull()?.takeIf { it.isFinite() } ?: error("Enter a number for $label.")
+            "yes-no" -> input.toBooleanStrict()
+            else -> input
+        }
+        answers.put(key, answer)
+    }
+    return answers
+}
+
+@Composable
+fun EntryForm(
+    library: Library, journal: String, existing: Note? = null, prompt: Prompt? = null,
+    cancel: () -> Unit, saved: (Note) -> Unit,
+) {
+    var date by rememberSaveable { mutableStateOf(existing?.entryOn ?: prompt?.date ?: LocalDate.now().toString()) }
+    var questions by rememberSaveable { mutableStateOf(existing?.questions) }
+    var body by rememberSaveable { mutableStateOf(existing?.body.orEmpty()) }
+    var answers by rememberSaveable { mutableStateOf(existing?.answers ?: "{}") }
+    val expected by rememberSaveable { mutableStateOf(existing?.version) }
+    val action = rememberAction()
+    LaunchedEffect(Unit) {
+        if (questions == null) action {
+            val draft = library.weekly("draft", "journal" to journal, "entry-on" to date)
+            body = draft.getString("body")
+            questions = draft.getJSONArray("questions").toString()
+        }
+    }
+    fun save(promptId: String?) {
+        action {
+            val data = typedAnswers(questions.orEmpty().rows(), JSONObject(answers))
+            saved(library.entry(journal, body, data, date, promptId, existing?.id, expected))
+        }
+    }
+    Form(if (existing == null) "New entry" else "Edit entry", action, cancel, { save(prompt?.id) },
+        ready = questions != null && body.isNotBlank()) {
+        if (prompt != null && action.error != null && questions != null) {
+            TextButton(onClick = { save(null) }) { Text("Save separately without this prompt") }
+        }
+        if (prompt == null) DateRow("Entry date", date, required = true) { changed ->
+            if (changed != null) {
+                if (body.startsWith(date) || body.startsWith("# $date")) body = body.replaceFirst(date, changed)
+                date = changed
+            }
+        } else Label(prompt.title + "  ·  " + prompt.date + "  ·  " + prompt.time)
+        if (questions != null) {
+            OutlinedTextField(body, { body = it }, Modifier.fillMaxWidth(), minLines = 4, maxLines = 12,
+                label = { Text("Markdown") })
+            for (q in questions.orEmpty().rows()) {
+                if (q.getString("type") == "prose") continue
+                val id = q.getString("id")
+                val text = JSONObject(answers).text(id).orEmpty()
+                fun set(value: String) { answers = JSONObject(answers).put(id, value).toString() }
+                val label = q.getString("label")
+                val type = q.getString("type")
+                if (type == "choice" || type == "yes-no") {
+                    val choices = if (type == "choice") q.rows("choices").associate {
+                        it.getString("id") to it.getString("label")
+                    } else mapOf("true" to "Yes", "false" to "No")
+                    Text(label, style = MaterialTheme.typography.titleSmall)
+                    Choice(choices[text] ?: "Unanswered", listOf("Unanswered") + choices.values) { value ->
+                        set(choices.entries.firstOrNull { it.value == value }?.key.orEmpty())
+                    }
+                } else {
+                    val hint = when (type) {
+                        "number" -> "Number"
+                        "duration" -> "Minutes"
+                        "scale" -> q.optString("min") + "–" + q.optString("max")
+                        "time" -> "HH:mm"
+                        else -> "Short answer"
+                    }
+                    OutlinedTextField(text, ::set, Modifier.fillMaxWidth(), singleLine = true,
+                        label = { Text(label) }, placeholder = { Text(hint) })
+                }
+            }
+        }
+    }
+}
+
+internal fun Note.answerLabels(): List<String> {
+    val data = JSONObject(answers)
+    return questions.rows().mapNotNull { q ->
+        val answer = data.text(q.getString("id")) ?: return@mapNotNull null
+        val value = when (q.getString("type")) {
+            "choice" -> q.rows("choices").find { it.text("id") == answer }?.text("label") ?: answer
+            "yes-no" -> if (answer == "true") "Yes" else "No"
+            "duration" -> "$answer min"
+            else -> answer
+        }
+        q.getString("label") + "  ·  " + value
+    }
+}
+
+@Composable
+fun EntryRow(entry: Note, journal: String?, open: () -> Unit) {
+    Column(Modifier.fillMaxWidth().clickable(onClick = open).padding(vertical = 12.dp)) {
+        Label(listOfNotNull(entry.entryOn?.displayDate(), journal).joinToString("  ·  "))
+        Text(entry.displayTitle, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+        val snippet = entry.body.substringAfter('\n', "").trim()
+        if (snippet.isNotBlank()) Text(snippet, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        entry.answerLabels().forEach { Label(it) }
+    }
+    HorizontalDivider()
+}
+
+@Composable
+fun JournalHub(library: Library, status: Status, prompts: List<Prompt>, refresh: () -> Unit,
+               initialPrompt: String?, open: (String) -> Unit, done: () -> Unit) {
+    var journals by remember { mutableStateOf<List<Note>?>(null) }
+    var entries by remember { mutableStateOf(emptyList<Note>()) }
+    var timeline by rememberSaveable { mutableStateOf(false) }
+    var create by rememberSaveable { mutableStateOf(false) }
+    // Retain the draft even when a peer answers the same prompt or the day changes.
+    var initial by rememberSaveable { mutableStateOf(initialPrompt) }
+    var selected by rememberSaveable { mutableStateOf<Prompt?>(null) }
+    LaunchedEffect(prompts, initial) {
+        prompts.find { it.id == initial }?.let { selected = it; initial = null }
+    }
+    val action = rememberAction()
+    LaunchedEffect(status.generation) {
+        try {
+            journals = library.list(kind = "journal")
+            entries = library.list(kind = "entry")
+        } catch (e: IllegalStateException) { action.error = e.message }
+    }
+    Heading("Journals") { TextButton(onClick = done) { Text("Done") } }
+    ActionStatus(action)
+    if (create) JournalForm(library, null, "", { create = false }) { create = false; open(it.id) }
+    selected?.let { prompt ->
+        EntryForm(library, prompt.journal, prompt = prompt, cancel = { selected = null }) {
+            selected = null
+            refresh()
+            open(it.id)
+        }
+    }
+    val list = journals
+    if (list == null) return LinearProgressIndicator(Modifier.fillMaxWidth())
+    val names = list.associate { it.id to it.displayTitle }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 4.dp)) {
+        item { NotificationSetting() }
+        items(prompts, key = { it.id }) { prompt ->
+            Card(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+                Column(Modifier.padding(14.dp)) {
+                    Label("Prompt  ·  " + prompt.time)
+                    Text(prompt.title, style = MaterialTheme.typography.titleMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Button(onClick = { selected = prompt }) { Text("Answer") }
+                        TextButton(enabled = !action.busy, onClick = {
+                            action { library.handlePrompt(prompt, true); refresh() }
+                        }) { Text("Snooze 15m") }
+                        TextButton(enabled = !action.busy, onClick = {
+                            action { library.handlePrompt(prompt, false); refresh() }
+                        }) { Text("Skip") }
+                    }
+                }
+            }
+        }
+        item {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Choice(if (timeline) "Timeline" else "Journals", listOf("Journals", "Timeline")) {
+                    timeline = it == "Timeline"
+                }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = { create = true }) { Text("New journal") }
+            }
+            HorizontalDivider()
+            if (list.isEmpty()) Text("Create a journal to start writing and tracking measurements.",
+                Modifier.padding(vertical = 28.dp))
+            else if (timeline && entries.isEmpty()) Text("No entries yet.", Modifier.padding(vertical = 28.dp))
+        }
+        if (timeline) items(entries, key = { it.id }) { entry -> EntryRow(entry, names[entry.journal]) { open(entry.id) } }
+        else items(list, key = { it.id }) { note ->
+            Column(Modifier.fillMaxWidth().clickable { open(note.id) }.padding(vertical = 14.dp)) {
+                Label(status.spaceName(note.space) + if (note.archived) "  ·  Archived" else "")
+                Text(note.displayTitle, style = MaterialTheme.typography.titleMedium)
+                Label("${entries.count { it.journal == note.id }} entries  ·  ${note.prompts.rows().size} daily prompts")
+            }
+            HorizontalDivider()
+        }
+    }
+}
+
+private data class Trend(val date: String, val value: Double, val label: String)
+
+private fun trend(entries: List<Note>, question: JSONObject, category: String?): List<Trend> {
+    val id = question.getString("id")
+    val type = question.getString("type")
+    return entries.groupBy { it.entryOn.orEmpty() }.toSortedMap().mapNotNull { (date, notes) ->
+        val answers = notes.mapNotNull { JSONObject(it.answers).text(id) }
+        if (answers.isEmpty()) return@mapNotNull null
+        if (category != null) {
+            val count = answers.count { it == category }
+            return@mapNotNull Trend(date, count.toDouble(), count.toString())
+        }
+        val average = answers.mapNotNull { value ->
+            if (type == "time") LocalTime.parse(value).toSecondOfDay() / 60.0 else value.toDoubleOrNull()
+        }.average()
+        if (!average.isFinite()) return@mapNotNull null
+        val label = if (type == "time") LocalTime.ofSecondOfDay(average.toLong() * 60).toString()
+            else "%.1f".format(average) + if (type == "duration") " min" else ""
+        Trend(date, average, label)
+    }.takeLast(14)
+}
+
+@Composable
+fun JournalTrends(entries: List<Note>) {
+    val questions = remember(entries) {
+        entries.flatMap { it.questions.rows() }.distinctBy { it.text("id") }
+            .filter { it.text("type") !in listOf("prose", "text") }
+    }
+    if (questions.isEmpty()) return
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Hide chart" else "Daily chart") }
+    if (!expanded) return
+    val labels = questions.mapIndexed { i, q -> "${i + 1}. " + q.getString("label") }
+    var selected by remember(labels) { mutableIntStateOf(0) }
+    Choice(labels[selected], labels) { selected = labels.indexOf(it) }
+    val q = questions[selected]
+    val categories = when (q.getString("type")) {
+        "choice" -> entries.flatMap { it.questions.rows() }.filter { it.text("id") == q.text("id") }
+            .flatMap { it.rows("choices") }.distinctBy { it.text("id") }
+            .associate { it.getString("id") to it.getString("label") }
+        "yes-no" -> mapOf("true" to "Yes", "false" to "No")
+        else -> emptyMap()
+    }
+    var category by remember(selected, categories) { mutableStateOf(categories.keys.firstOrNull()) }
+    if (category != null) Choice(categories[category.orEmpty()].orEmpty(), categories.values.toList()) { label ->
+        category = categories.entries.first { it.value == label }.key
+    }
+    val points = remember(entries, selected, category) { trend(entries, q, category) }
+    if (points.isEmpty()) return Label("No measurements yet.")
+    Label(if (category == null) "Daily mean  ·  Last 14 recorded days" else "Daily count  ·  Last 14 recorded days")
+    val low = minOf(0.0, points.minOf { it.value })
+    val span = (maxOf(0.0, points.maxOf { it.value }) - low).coerceAtLeast(0.01)
+    points.forEach { point ->
+        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Label(point.date, Modifier.width(90.dp))
+            LinearProgressIndicator(progress = { ((point.value - low) / span).toFloat() }, modifier = Modifier.weight(1f))
+            Label(point.label, Modifier.width(82.dp).padding(start = 10.dp))
+        }
+    }
+}

@@ -25,7 +25,7 @@ pub(super) fn create_note(doc: &LoroDoc, key: &str, kind: &str, body: &str) -> R
     Ok(map)
 }
 
-fn date(s: &str) -> Result<NaiveDate> {
+pub(super) fn date(s: &str) -> Result<NaiveDate> {
     let d = NaiveDate::parse_from_str(s, "%Y-%m-%d").map_err(|_| "Use a valid YYYY-MM-DD date")?;
     if s.len() != 10 || d.to_string() != s {
         return Err("Use a YYYY-MM-DD date".into());
@@ -99,11 +99,19 @@ impl Store {
         } else {
             field(&old, "space")?.to_owned()
         };
-        let kind = if op == "update" {
+        let kind = if matches!(op, "update" | "skip") {
             field(&old, "kind")?
         } else {
             field(req, "kind")?
         };
+        if op == "skip" && (old["series"].is_null() || old["completed"] == true) {
+            return Err("Choose an open recurring task to skip".into());
+        }
+        if old["series"].is_string()
+            && (converting || (req.get("project").is_some() && req["project"] != old["project"]))
+        {
+            return Err("Keep the task with its series".into());
+        }
         if creating && !matches!(kind, "memo" | "project" | "task") {
             return Err("Choose memo, task, or project".into());
         }
@@ -129,12 +137,14 @@ impl Store {
             return Err("Clear the tasks waiting on this prerequisite before promoting it".into());
         }
         for name in req.as_object().ok_or("Expected note fields")?.keys() {
-            let allowed = matches!(
-                name.as_str(),
-                "op" | "id" | "today" | "planning" | "archived" | "trashed"
-            ) || (creating && name == "body")
-                || (op != "update" && name == "kind")
-                || (matches!(kind, "task" | "project") && WORK_FIELDS.contains(&name.as_str()));
+            let allowed =
+                matches!(
+                    name.as_str(),
+                    "op" | "id" | "today" | "planning" | "archived" | "trashed"
+                ) || (name == "comment" && old["series"].is_string() && req["completed"] == true)
+                    || (creating && name == "body")
+                    || (op != "update" && name == "kind")
+                    || (matches!(kind, "task" | "project") && WORK_FIELDS.contains(&name.as_str()));
             if !allowed {
                 return Err(format!("Unexpected {kind} field: {name}").into());
             }
@@ -223,6 +233,10 @@ impl Store {
                 }
                 changes.insert(name, value.clone());
                 if name == "completed" {
+                    if old["series"].is_string() {
+                        changes.insert("skipped", (op == "skip").into());
+                        changes.insert("comment", json!(optional(req, "comment")?));
+                    }
                     changes.insert(
                         "completed-on",
                         if enabled {
@@ -234,11 +248,11 @@ impl Store {
                 }
             }
         }
-        let members = if kind == "project"
+        let members = if matches!(kind, "project" | "journal" | "series")
             && !creating
             && (changes.contains_key("archived") || changes.contains_key("trashed"))
         {
-            self.members(&space, &key)
+            self.group(&key)?.1.into_iter().skip(1).collect()
         } else {
             vec![]
         };
@@ -275,7 +289,9 @@ impl Store {
             .keys()
             .filter_map(|key| {
                 let m = map_for(doc, key.as_str())?;
-                if string(&m, "project").as_deref() != Some(project) {
+                if string(&m, "kind").as_deref() != Some("task")
+                    || string(&m, "project").as_deref() != Some(project)
+                {
                     return None;
                 }
                 Some((
@@ -335,11 +351,11 @@ fn set_group_flag(
 ) -> Result<()> {
     let marker = format!("{name}-with");
     if !enabled && string(map, &marker).is_some() {
-        return Err("Restore or unarchive the parent project first".into());
+        return Err("Restore or unarchive the parent note first".into());
     }
     map.insert(name, enabled)?;
     for child in members {
-        let task = map_for(doc, child).ok_or("Missing project task")?;
+        let task = map_for(doc, child).ok_or("Missing child note")?;
         if enabled {
             if matches!(
                 task.get(name),

@@ -10,6 +10,7 @@ A device can work completely offline. It needs a connection to pair a space or e
 | `device.json` | Local space names and IDs, capture default, peer keys, addresses, and recent sync times. |
 | `<space ID>/full.loro` | Full snapshot of a space, including historical operations. A new space can consist entirely of update files. |
 | `<space ID>/*.delta` | Incremental Loro changes, replayed in numeric order at startup. |
+| `filters.json` | Device-local saved review filters. |
 | `library.lock`, `instance.sock` | Runtime coordination. The socket is Linux-only. |
 
 Each successful change is written to a temporary file, flushed, renamed, and flushed through its containing directory. At 64 segments, the core writes a full snapshot before removing old segments. Replaying a segment already in the snapshot is safe. The search index lives in memory. Reopening a library rebuilds it from the documents.
@@ -47,3 +48,12 @@ A move writes a device-local `pending-move.json` file containing an operation ID
 Startup and subsequent writes resume a pending move. A destination note marked with the same operation ID is already copied, so a retry preserves changes made there. A peer might temporarily see both versions when the destination syncs first. The version with the greater move count takes precedence. Earlier revision history remains in the original space. A device that has only the source space stops resolving the link once it receives the removal.
 
 Archiving and sending a project to Trash mark the tasks affected by that action. Restoring or unarchiving the project leaves individually trashed or archived tasks alone. These operations preserve completion, dates and GTD lists.
+
+
+## Recurrence, journals and review
+
+Each recurring task ID derives from the series ID and cycle number. Two offline devices that generate the same successor can merge its fields when they reconnect. The recurrence date supplies the basis for offsets. It has no effect on Execute by itself. On the next pass after an interrupted completion, the scheduler fills in a missing successor. A project move includes its series and every occurrence.
+
+A journal stores the ordered list of questions and its prompt schedules. Entries snapshot those definitions, so old labels and answers survive edits to the journal. A prompt ID derives from the journal, schedule and local date. Answering stores the entry and marks the prompt handled in the same update. Snoozes and skips also sync. Notification preferences stay local.
+
+Review memory, the next review date, suspension and individual ratings travel with each note. Copying gives the new note a fresh review history. Session order and skipped reviews are temporary. Saved filters live in the library directory on this device and are included in a full directory backup.

@@ -113,6 +113,7 @@ impl Store {
         {
             self.generation += 1;
             wake.notify_one();
+            self.catch_up(&Value::Null)?;
         }
         Ok(())
     }
@@ -318,7 +319,11 @@ async fn run(
                 continue;
             }
             _=wake.notified()=>{ sleep(Duration::from_millis(150)).await; }
-            _=tick.tick()=>{ db.lock().unwrap().addresses=addresses(&endpoint); }
+            _=tick.tick()=>{ let mut store = db.lock().unwrap();
+                store.addresses=addresses(&endpoint);
+                if let Err(error)=store.catch_up(&Value::Null){
+                    eprintln!("Series catch-up failed: {error}");
+                } }
             Some(done)=syncs.join_next(),if !syncs.is_empty()=>{
                 active.remove(&done?);
                 continue;

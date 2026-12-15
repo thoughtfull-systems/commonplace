@@ -12,6 +12,21 @@ pub(super) fn title(note: &Value) -> &str {
 
 pub(super) fn summary(core: &Core, note: &Value) -> String {
     let mut parts = Vec::new();
+    if let Some(day) = note["entry-on"].as_str() {
+        parts.push(day.into());
+    }
+    if let Some(day) = note["recurrence-on"].as_str() {
+        parts.push(format!("Cycle {day}"));
+    }
+    if note["skipped"] == true {
+        parts.push("Skipped".into());
+    }
+    if let Some(comment) = note["comment"].as_str() {
+        parts.push(comment.to_owned());
+    }
+    if note["kind"] == "series" {
+        parts.push(weekly::rule(note));
+    }
     for (key, label) in [
         ("archived", "Archived"),
         ("completed", "Completed"),
@@ -49,6 +64,7 @@ pub(super) struct Location {
     query: String,
     view: &'static str,
     scope: u32,
+    kind: u32,
 }
 
 impl Workspace {
@@ -59,6 +75,7 @@ impl Workspace {
                 query: self.layout.search.text().to_string(),
                 view: self.layout.view(),
                 scope: self.layout.scope.selected(),
+                kind: self.layout.kind.selected(),
             });
         }
     }
@@ -81,6 +98,7 @@ impl Workspace {
         self.layout.search.set_text(&location.query);
         self.layout.set_view(location.view);
         self.layout.scope.set_selected(location.scope);
+        self.layout.kind.set_selected(location.kind);
         self.loading.set(false);
         self.skipped.borrow_mut().clear();
         self.reload(Some(&location.id));
@@ -318,13 +336,19 @@ impl Panel {
         } else if task {
             "Task"
         } else {
-            "Memo"
+            match note["kind"].as_str() {
+                Some("journal") => "Journal",
+                Some("entry") => "Entry",
+                Some("series") => "Series",
+                _ => "Memo",
+            }
         };
-        self.done.set_visible(!trashed && (task || project));
+        self.done
+            .set_visible(!trashed && (task || project) && note["skipped"] != true);
         self.done.set_label(Some(kind));
         self.done.set_active(note["completed"] == true);
         let mut state = summary(&ui.core, note);
-        if memo || trashed {
+        if (!project && !task) || trashed {
             state = if state.is_empty() {
                 kind.into()
             } else {
@@ -335,14 +359,54 @@ impl Panel {
         self.state.set_tooltip_text(Some(&state));
         self.task.set_visible(memo && !trashed);
         self.project.set_visible(memo && !trashed);
-        self.add.set_visible(project && !trashed && !archived);
+        let journal = note["kind"] == "journal";
+        self.add
+            .set_visible((project || journal) && !trashed && !archived);
+        self.add
+            .set_action_name(Some(if journal { "win.entry" } else { "win.add-task" }));
+        self.add
+            .set_label(if journal { "New entry" } else { "Add task" });
+        self.add.set_tooltip_text(Some(if journal {
+            "Write an entry (Ctrl+J)"
+        } else {
+            "Add task (Ctrl+T)"
+        }));
+        self.details.set_label(match note["kind"].as_str() {
+            Some("series") => "Edit rule",
+            Some("journal") => "Questions",
+            Some("entry") => "Answers",
+            _ => "Details",
+        });
         self.details.set_visible(!memo && !trashed);
         self.restore.set_visible(trashed);
         let menu = gio::Menu::new();
+        if journal && !trashed {
+            menu.append(Some("Daily chart"), Some("win.chart"));
+        }
         menu.append(Some("Copy note link"), Some("win.link"));
         if !trashed {
+            if project && !archived {
+                menu.append(Some("New recurring task…"), Some("win.project-series"));
+            }
+            if task
+                && note["series"].is_string()
+                && note["skipped"] != true
+                && note["completed"] != true
+            {
+                menu.append(Some("Complete with comment…"), Some("win.finish-comment"));
+                menu.append(Some("Skip occurrence…"), Some("win.skip-occurrence"));
+            }
             menu.append(Some("Insert link…"), Some("win.insert-link"));
-            if task {
+            menu.append(
+                Some(if note["suspended"] == true {
+                    "Resume spaced review"
+                } else {
+                    "Suspend spaced review"
+                }),
+                Some("win.suspend"),
+            );
+            menu.append(Some("Review history"), Some("win.history"));
+            if task && note["series"].is_null() {
                 menu.append(Some("Turn into project"), Some("win.to-project"));
             }
             menu.append(
@@ -392,7 +456,41 @@ impl Panel {
                 }
             }
         }
-        for (key, label) in [("project", "Project"), ("blocked-by", "Prerequisite")] {
+        if note["trashed"] != true && matches!(note["kind"].as_str(), Some("journal" | "series")) {
+            let series = note["kind"] == "series";
+            if series
+                && let Ok(data) = call(&ui.core, json!({"op":"preview","id":note["id"],"count":4}))
+            {
+                let dates = weekly::preview_dates(&data);
+                if !dates.is_empty() {
+                    self.group("Future dates");
+                    self.rows.append(&layout::label(&dates, "secondary"));
+                }
+            }
+            let field = if series { "series" } else { "journal" };
+            let result = ui
+                .request(json!({"op":"list",field:note["id"]}))
+                .unwrap_or_default();
+            if let Some(children) = result["notes"].as_array() {
+                self.group(if series { "Occurrences" } else { "Entries" });
+                for child in children {
+                    self.relation(ui, child, None);
+                }
+            }
+        }
+        if note["kind"] == "entry" {
+            for line in journal::answers(note) {
+                let value = layout::label(&line, "body");
+                value.set_tooltip_text(Some(&line));
+                self.rows.append(&value);
+            }
+        }
+        for (key, label) in [
+            ("journal", "Journal"),
+            ("series", "Recurring series"),
+            ("project", "Project"),
+            ("blocked-by", "Prerequisite"),
+        ] {
             if let Some(id) = note[key].as_str() {
                 self.group(label);
                 self.reference(ui, id);
@@ -430,6 +528,7 @@ impl Panel {
         let row = gtk::Box::new(Horizontal, 4);
         if member.is_some() {
             let done = gtk::CheckButton::builder()
+                .sensitive(note["skipped"] != true)
                 .active(note["completed"] == true)
                 .tooltip_text("Toggle completion")
                 .build();

@@ -1,8 +1,10 @@
+mod weekly;
+
 use super::{Result, request};
 use serde_json::{Value, json};
 use std::io::{self, Read};
 
-const HELP: &str = r#"Commonplace   ·   Offline notes, tasks and projects
+const HELP: &str = r#"Commonplace   ·   Offline notes, tasks, projects and journals
 
   commonplace                         Open Inbox
   commonplace capture                 Open Quick Capture
@@ -23,7 +25,8 @@ const HELP: &str = r#"Commonplace   ·   Offline notes, tasks and projects
   commonplace wait ID REASON          Wait for something external
   commonplace wait ID --blocked-by ID Wait for a prerequisite task
   commonplace unwait ID               Clear either type of wait
-  commonplace complete|reopen ID      Set or clear completion
+  commonplace complete ID [--comment TEXT]      Mark complete
+  commonplace reopen ID               Clear completion
   commonplace reorder ID up|down      Move a task within its project
   commonplace queue|unqueue ID        Add to or remove from the planning queue
   commonplace execute [QUERY]         Show actionable work
@@ -44,8 +47,39 @@ const HELP: &str = r#"Commonplace   ·   Offline notes, tasks and projects
     Use - to clear an optional field. Use -- before literal text starting with --.
 
   List filters
-    --space ID    --kind memo|task|project    --project ID    --backlinks ID
+    --kind memo|task|project|series|journal|entry    --space ID
+    --project ID    --series ID    --journal ID    --backlinks ID    --linked-from ID
     --today YYYY-MM-DD    --view all|inbox|execute|plan|review|trash
+
+  commonplace series TEXT|- RULE      Create a recurring task series
+  commonplace series --id ID RULE     Edit the rule for future tasks
+  commonplace preview RULE|--id ID [--count N]   Calculate future dates
+  commonplace skip ID [--comment TEXT]           Skip this occurrence
+    RULE   --mode keep|jump|interval --every N --unit day|week|month|year
+           --start-on YYYY-MM-DD [--scheduled-offset DAYS] [--due-offset DAYS]
+           Add --project ID to create a series inside a project.
+
+  commonplace journal TEXT|- [--questions JSON] [--prompts JSON]
+  commonplace journal --id ID [--questions JSON] [--prompts JSON]
+  commonplace draft JOURNAL [--entry-on DATE]    Print a new entry template
+  commonplace entry JOURNAL [TEXT|-] [--answers JSON] [--entry-on DATE]
+                     [--prompt PROMPT] [--id ENTRY [--expected HASH]]
+  commonplace prompts [--space ID] [--now-time HH:MM]
+  commonplace snooze JOURNAL PROMPT MINUTES
+  commonplace skip-prompt JOURNAL PROMPT
+
+  commonplace spaced [FILTER]         List a spaced review queue
+  commonplace session [FILTER] [--mode writing|learning]  Start review
+  commonplace rate ID fruitful|unfruitful|easy|hard
+  commonplace suspend|resume ID       Pause or resume spaced review
+  commonplace history ID              Show review ratings
+  commonplace save-filter NAME [FILTER]
+  commonplace filters                 List saved filters on this device
+  commonplace delete-filter NAME
+    FILTER  [QUERY] [--kind KIND] [--space ID] [--project ID] [--journal ID]
+            [--series ID] [--linked-from ID] [--backlinks ID] [--include-dated]
+            or --saved NAME
+    Use --today YYYY-MM-DD for a specific date in these workflows.
 
   commonplace spaces                  List local spaces and mark the default
   commonplace create-space NAME       Create a space
@@ -77,8 +111,7 @@ fn note(id: &str) -> &str {
 
 // Interpret flags only on commands that take them. Markdown passed to capture
 // or edit stays literal. With create and list, -- ends option processing.
-fn options(req: &mut Value, args: &[String]) -> Result<Vec<String>> {
-    let listing = req["op"] == "list";
+fn options(req: &mut Value, args: &[String], allowed: &[&str]) -> Result<Vec<String>> {
     let mut text = Vec::new();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -90,14 +123,15 @@ fn options(req: &mut Value, args: &[String]) -> Result<Vec<String>> {
             text.push(arg.clone());
             continue;
         };
-        match key {
-            "project" => {}
-            "view" | "kind" | "today" | "space" | "backlinks" if listing => {}
-            "scheduled-on" | "due-on" | "status" | "waiting-for" | "blocked-by" if !listing => {}
-            _ => return Err(format!("Unknown option: {arg}").into()),
+        if !allowed.contains(&key) {
+            return Err(format!("Unknown option: {arg}").into());
         }
         if req.get(key).is_some() {
             return Err(format!("Already specified: {arg}").into());
+        }
+        if key == "include-dated" {
+            req[key] = json!(true);
+            continue;
         }
         let value = args
             .next()
@@ -106,12 +140,27 @@ fn options(req: &mut Value, args: &[String]) -> Result<Vec<String>> {
         req[key] = match (key, value.as_str()) {
             ("status", "active" | "someday" | "maybe") => json!(value),
             ("status", _) => return Err("Expected active, someday or maybe".into()),
-            ("kind", "memo" | "task" | "project") => json!(value),
-            ("kind", _) => return Err("Expected memo, task or project".into()),
+            ("kind", "memo" | "task" | "project" | "entry" | "series" | "journal") => json!(value),
+            ("kind", _) => return Err("Invalid note kind. See commonplace --help.".into()),
             ("view", "all" | "inbox" | "execute" | "plan" | "review" | "trash") => json!(value),
             ("view", _) => return Err("Unknown view. See commonplace --help.".into()),
-            (_, "-") if !listing => Value::Null,
-            ("project" | "blocked-by" | "backlinks", _) => json!(note(value)),
+            ("project", "-") if req["op"].is_null() || req["op"] == "list" => {
+                return Err("Provide a project ID for this filter".into());
+            }
+            (
+                "project" | "waiting-for" | "blocked-by" | "due-on" | "scheduled-on"
+                | "scheduled-offset" | "due-offset",
+                "-",
+            ) => Value::Null,
+            (
+                "id" | "project" | "blocked-by" | "backlinks" | "linked-from" | "series"
+                | "journal",
+                _,
+            ) => json!(note(value)),
+            ("every" | "count", _) => json!(value.parse::<u32>()?),
+            ("scheduled-offset" | "due-offset", _) => json!(value.parse::<i32>()?),
+            ("questions" | "prompts" | "answers", _) => serde_json::from_str(value)
+                .map_err(|err| format!("{arg} needs valid JSON: {err}"))?,
             _ => json!(value),
         };
     }
@@ -136,7 +185,19 @@ fn change(cmd: &str, args: &[String]) -> Result<Value> {
     } else if fields.as_slice().is_empty() || fields.as_slice() == ["--"] {
         return Err("Provide at least one field to update".into());
     }
-    let text = options(&mut req, fields.as_slice())?;
+    let text = options(
+        &mut req,
+        fields.as_slice(),
+        &[
+            "project",
+            "scheduled-on",
+            "due-on",
+            "status",
+            "waiting-for",
+            "blocked-by",
+            "today",
+        ],
+    )?;
     if cmd == "create" {
         if text.is_empty() {
             return Err("Provide Markdown text or - to read stdin".into());
@@ -158,7 +219,21 @@ fn listing(cmd: &str, args: &[String]) -> Result<Value> {
         }
         _ => {}
     }
-    let query = options(&mut req, fields.as_slice())?;
+    let query = options(
+        &mut req,
+        fields.as_slice(),
+        &[
+            "view",
+            "kind",
+            "today",
+            "space",
+            "project",
+            "backlinks",
+            "linked-from",
+            "series",
+            "journal",
+        ],
+    )?;
     req["query"] = json!(query.join(" "));
     Ok(req)
 }
@@ -202,12 +277,17 @@ fn print_list(reply: &Value, detailed: bool) -> Result<()> {
             if let Some(kind) = item["kind"].as_str() {
                 print!("\t{kind}");
             }
-            if item["completed"] == true {
+            if item["skipped"] == true {
+                print!("\tskipped");
+            } else if item["completed"] == true {
                 print!("\tcompleted");
             } else if let Some(status @ ("someday" | "maybe")) = item["status"].as_str() {
                 print!("\t{status}");
             }
             for (key, label) in [
+                ("recurrence-on", "cycle"),
+                ("entry-on", "entry"),
+                ("review-date", "review"),
                 ("scheduled-on", "scheduled"),
                 ("due-on", "due"),
                 ("waiting-for", "waiting for"),
@@ -286,12 +366,11 @@ pub fn run(mut args: Vec<String>) -> Result<()> {
         "unwait" if args.len() == 1 => {
             json!({"op":"update","id":note(&first),"waiting-for":null,"blocked-by":null})
         }
-        "complete" | "reopen" | "queue" | "unqueue" | "archive" | "unarchive" | "trash"
-        | "restore"
+        "reopen" | "queue" | "unqueue" | "archive" | "unarchive" | "trash" | "restore"
             if args.len() == 1 =>
         {
             let (field, enabled) = match cmd.as_str() {
-                "complete" | "reopen" => ("completed", cmd == "complete"),
+                "reopen" => ("completed", false),
                 "queue" | "unqueue" => ("planning", cmd == "queue"),
                 "archive" | "unarchive" => ("archived", cmd == "archive"),
                 _ => ("trashed", cmd == "trash"),
@@ -344,10 +423,19 @@ pub fn run(mut args: Vec<String>) -> Result<()> {
         }
         "join" if args.len() == 1 => json!({"op":"join","ticket":input(&args)?}),
         "unpair" if args.len() == 2 => json!({"op":"unpair","space":first,"device":args[1]}),
-        _ => return Err("Unknown command or missing argument. See commonplace --help.".into()),
+        _ => weekly::command(&cmd, &args)?,
     };
+    if cmd == "session" {
+        if machine {
+            return Err("Use --json spaced for a non-interactive queue".into());
+        }
+        return weekly::session(req);
+    }
     let op = req["op"].as_str().unwrap().to_string();
     let detailed = req["project"].is_string()
+        || req["series"].is_string()
+        || req["journal"].is_string()
+        || req["kind"] == "entry"
         || matches!(req["view"].as_str(), Some("execute" | "plan" | "review"));
     let mut reply = request(req)?;
     if cmd == "print"
@@ -364,7 +452,7 @@ pub fn run(mut args: Vec<String>) -> Result<()> {
     }
     match op.as_str() {
         "capture" | "edit" | "process" | "create" | "convert" | "update" | "move" | "copy"
-        | "reorder" => {
+        | "reorder" | "skip" | "series" | "journal" | "entry" | "rate" | "suspend" => {
             print_change(&reply, false)?;
         }
         "get" if cmd == "links" => {
@@ -382,6 +470,8 @@ pub fn run(mut args: Vec<String>) -> Result<()> {
             print!("{}", reply["body"].as_str().ok_or("Missing Markdown")?);
         }
         "list" => print_list(&reply, detailed)?,
+        "queue" => print_list(&reply, true)?,
+        "preview" | "draft" | "prompts" | "history" | "filters" => weekly::print(&op, &reply)?,
         "create_space" | "join" => println!("{}", reply["id"].as_str().unwrap()),
         "status" if cmd == "spaces" => {
             for sp in reply["spaces"].as_array().unwrap() {

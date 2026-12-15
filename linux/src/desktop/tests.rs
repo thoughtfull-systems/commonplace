@@ -68,6 +68,8 @@ fn capture_edit_process() {
     assert_eq!(get()["inbox"], true);
 
     follow_through(&ui, &work, &id);
+    weekly_routine(&ui);
+    ui.open(id.as_str());
     ui.layout.editor.buffer().set_text("Local draft");
     call(&core, json!({"op":"edit","id":id,"body":"Another update"})).unwrap();
     ui.refresh(false);
@@ -164,15 +166,123 @@ fn follow_through(ui: &Rc<Workspace>, work: &Value, original: &Value) {
 }
 
 fn find_entry(widget: &impl IsA<gtk::Widget>) -> Option<adw::EntryRow> {
-    if let Some(row) = widget.dynamic_cast_ref::<adw::EntryRow>() {
-        return Some(row.clone());
+    find(widget, &|_: &adw::EntryRow| true)
+}
+
+fn find<T: IsA<gtk::Widget>>(
+    widget: &impl IsA<gtk::Widget>,
+    matches: &impl Fn(&T) -> bool,
+) -> Option<T> {
+    if let Some(item) = widget.dynamic_cast_ref::<T>()
+        && matches(item)
+    {
+        return Some(item.clone());
     }
     let mut child = widget.first_child();
     while let Some(widget) = child {
-        if let Some(row) = find_entry(&widget) {
-            return Some(row);
+        if let Some(item) = find(&widget, matches) {
+            return Some(item);
         }
         child = widget.next_sibling();
     }
     None
+}
+
+fn weekly_routine(ui: &Rc<Workspace>) {
+    let run = |name| gtk::prelude::WidgetExt::activate_action(&ui.window, name, None).unwrap();
+    let dialog = || ui.window.visible_dialog().expect("open routine form");
+    let submit = || {
+        dialog()
+            .default_widget()
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked()
+    };
+    let enter = |label: &str, value: &str| {
+        find(&dialog(), &|entry: &adw::EntryRow| entry.title() == label)
+            .expect(label)
+            .set_text(value)
+    };
+    let click = |label: &str| {
+        find(&dialog(), &|b: &gtk::Button| {
+            b.label().as_deref() == Some(label)
+        })
+        .expect(label)
+        .emit_clicked()
+    };
+
+    run("win.series");
+    enter("Task title", "Every Tuesday");
+    enter("First cycle", "2099-01-06");
+    enter("Due offset", "2");
+    click("Preview dates");
+    submit();
+    let template = ui.current.borrow().clone();
+    assert_eq!(template["kind"], "series");
+    let children = || call(&ui.core, json!({"op":"list","series":template["id"]})).unwrap();
+    let first = children()["notes"][0].clone();
+    assert_eq!(first["due-on"], "2099-01-08");
+    ui.visit(first["id"].as_str().unwrap());
+    run("win.skip-occurrence");
+    enter("Comment (optional)", "Out of town");
+    submit();
+    assert_eq!(ui.current.borrow()["skipped"], true);
+    assert_eq!(children()["notes"].as_array().unwrap().len(), 2);
+
+    run("win.journal");
+    enter("Journal title", "Garden log");
+    click("Add question");
+    enter("Label", "Rainfall");
+    find(&dialog(), &|row: &adw::ComboRow| row.title() == "Answer")
+        .unwrap()
+        .set_selected(2);
+    click("Add daily prompt");
+    enter("Time (HH:MM)", "00:00");
+    submit();
+    let journal = ui.current.borrow().clone();
+    assert_eq!(journal["kind"], "journal");
+    assert!(journal["prompts"][0]["id"].is_string());
+    let q = journal["questions"][0]["id"].as_str().unwrap();
+    run("win.prompts");
+    click("Skip");
+    assert_eq!(
+        call(&ui.core, json!({"op":"prompts"})).unwrap()["prompts"],
+        json!([])
+    );
+    run("win.entry");
+    enter("Entry date", "2026-03-21");
+    enter("Rainfall", "2.5");
+    submit();
+    assert_eq!(ui.current.borrow()["answers"][q], 2.5);
+    assert_eq!(ui.current.borrow()["entry-on"], "2026-03-21");
+    ui.visit(journal["id"].as_str().unwrap());
+    run("win.chart");
+    assert!(find(&dialog(), &|label: &gtk::Label| label.text() == "2.5").is_some());
+    dialog().close();
+    run("win.timeline");
+    assert_eq!(ui.notes.borrow().len(), 1);
+
+    let create =
+        |body: &str| call(&ui.core, json!({"op":"create","kind":"memo","body":body})).unwrap();
+    let memo = create("Poem");
+    let skipped = create("Skip me");
+    let history = |n: &Value| call(&ui.core, json!({"op":"history","id":n["id"]})).unwrap();
+    review::session(ui, vec![skipped.clone(), memo.clone()]);
+    click("Skip");
+    let toggle = find(&dialog(), &|b: &gtk::ToggleButton| {
+        b.label().as_deref() == Some("Learning")
+    })
+    .unwrap();
+    toggle.set_active(true);
+    let editor = find(&dialog(), &|_: &gtk::TextView| true).unwrap();
+    editor.buffer().set_text("Revised poem");
+    editor.buffer().set_modified(true);
+    click("Hard");
+    assert_eq!(history(&skipped)["history"], json!([]));
+    assert_eq!(history(&memo)["history"][0]["response"], "hard");
+    assert_eq!(
+        call(&ui.core, json!({"op":"get","id":memo["id"]})).unwrap()["body"],
+        "Revised poem"
+    );
 }

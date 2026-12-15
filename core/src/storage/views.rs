@@ -127,6 +127,10 @@ impl Store {
             HashSet::new()
         };
         let project = req["project"].as_str();
+        let linked = req["linked-from"]
+            .as_str()
+            .map(|id| self.note(id))
+            .transpose()?;
         let mut result = Vec::new();
         for (space, s) in &self.spaces {
             if scope.is_some_and(|v| v != space) {
@@ -141,7 +145,12 @@ impl Store {
                 if (view == "trash") != (n["trashed"] == true)
                     || req["kind"].as_str().is_some_and(|kind| n["kind"] != kind)
                     || (req["inbox"].is_boolean() && n["inbox"] != req["inbox"])
-                    || project.is_some_and(|p| n["project"] != p)
+                    || project.is_some_and(|p| n["project"] != p || n["kind"] != "task")
+                    || req["series"].as_str().is_some_and(|s| n["series"] != s)
+                    || req["journal"].as_str().is_some_and(|j| n["journal"] != j)
+                    || linked.as_ref().is_some_and(|parent| {
+                        !parent["links"].as_array().unwrap().contains(&n["id"])
+                    })
                     || req["backlinks"].as_str().is_some_and(|target| {
                         !n["links"].as_array().unwrap().iter().any(|v| v == target)
                     })
@@ -227,7 +236,13 @@ impl Store {
                 group(a)
                     .cmp(&group(b))
                     .then_with(|| {
-                        if matches!(view, "execute" | "review") {
+                        if req["journal"].is_string() || req["kind"] == "entry" {
+                            b["entry-on"].as_str().cmp(&a["entry-on"].as_str())
+                        } else if req["series"].is_string() {
+                            a["recurrence-on"]
+                                .as_str()
+                                .cmp(&b["recurrence-on"].as_str())
+                        } else if matches!(view, "execute" | "review") {
                             when(a).cmp(when(b))
                         } else {
                             std::cmp::Ordering::Equal

@@ -1,6 +1,9 @@
 //! A private directory per device. Full Loro snapshots plus immutable update
 //! segments are authoritative. The in-memory FTS index can always be discarded.
 mod groups;
+mod journal;
+mod review;
+mod series;
 mod views;
 mod workflow;
 use super::{Result, field};
@@ -25,7 +28,15 @@ pub(crate) fn now() -> i64 {
         .as_millis() as i64
 }
 fn id() -> String {
-    let mut n = uuid::Uuid::now_v7().as_u128();
+    encode_id(uuid::Uuid::now_v7().as_u128())
+}
+fn stable_id(input: &str) -> String {
+    let hash = blake3::hash(input.as_bytes());
+    encode_id(u128::from_be_bytes(
+        hash.as_bytes()[..16].try_into().unwrap(),
+    ))
+}
+fn encode_id(mut n: u128) -> String {
     let mut buf = [0; 26];
     for letter in buf.iter_mut().rev() {
         *letter = b"0123456789abcdefghjkmnpqrstvwxyz"[(n & 31) as usize];
@@ -96,6 +107,7 @@ pub(crate) struct Store {
     pub config: Config,
     pub spaces: BTreeMap<String, Space>,
     pub generation: u64,
+    checked: Option<(chrono::NaiveDate, u64)>,
     pub network: String,
     pub addresses: Vec<SocketAddr>,
     pub invites: BTreeMap<String, (String, i64)>,
@@ -140,7 +152,15 @@ fn read_note(map: &LoroMap, space: &str, id: &str) -> Value {
         "kind":string(map,"kind").unwrap_or_else(||"memo".into()),
         "status":string(map,"status").unwrap_or_else(||"active".into()),
         "version":version(&body),"created":integer(map,"created"),"modified":integer(map,"modified")});
-    for key in ["inbox", "completed", "planning", "archived", "trashed"] {
+    for key in [
+        "inbox",
+        "completed",
+        "planning",
+        "archived",
+        "trashed",
+        "skipped",
+        "suspended",
+    ] {
         note[key] = matches!(
             map.get(key),
             Some(ValueOrContainer::Value(LoroValue::Bool(true)))
@@ -155,6 +175,22 @@ fn read_note(map: &LoroMap, space: &str, id: &str) -> Value {
         "waiting-for",
         "completed-on",
         "position",
+        "series",
+        "recurrence-on",
+        "mode",
+        "every",
+        "unit",
+        "start-on",
+        "scheduled-offset",
+        "due-offset",
+        "comment",
+        "journal",
+        "entry-on",
+        "questions",
+        "answers",
+        "prompts",
+        "prompt",
+        "review-on",
     ] {
         if let Some(ValueOrContainer::Value(value)) = map.get(key) {
             note[key] = value.into();
@@ -216,7 +252,7 @@ impl Space {
         if let Some(map) = map_for(&self.doc, id) {
             self.index.execute(
                 "INSERT INTO search(id,body) VALUES(?1,?2)",
-                params![id, string(&map, "body").unwrap_or_default()],
+                params![id, journal::search_text(&map)],
             )?;
         }
         Ok(())
@@ -431,6 +467,7 @@ impl Store {
             spaces,
             network: "starting".into(),
             generation: 0,
+            checked: None,
             addresses: Vec::new(),
             invites: BTreeMap::new(),
             _lock: lock,
@@ -536,8 +573,28 @@ impl Store {
         let (space, map) = self.find(id)?;
         Ok(read_note(&map, space, id))
     }
+    fn template(&self, req: &Value, kind: &str) -> Result<(String, String, Value)> {
+        if let Some(v) = req.get("id") {
+            let key = v.as_str().ok_or("Invalid ID")?;
+            let old = self.note(key)?;
+            if old["kind"] != kind {
+                return Err(format!("Choose a {kind}").into());
+            }
+            if req.get("body").is_some_and(|b| b != &old["body"]) {
+                return Err("Use edit for Markdown changes".into());
+            }
+            Ok((key.into(), field(&old, "space")?.into(), old))
+        } else {
+            Ok((id(), self.config.default.clone(), Value::Null))
+        }
+    }
     pub fn write(&mut self, op: &str, req: &Value) -> Result<Value> {
         self.resume_move()?;
+        // Validate the calendar override before committing any changes that
+        // could trigger generation, even when the update itself is undated.
+        if req.get("today").is_some() {
+            workflow::today(req)?;
+        }
         let id = match op {
             "capture" => {
                 if req.get("expected").is_some() {
@@ -556,6 +613,15 @@ impl Store {
                 self.spaces.get_mut(&space).unwrap().write(op, key, req)?;
                 key.to_owned()
             }
+            "series" => self.series(req)?,
+            "journal" => self.journal(req)?,
+            "entry" => self.entry(req)?,
+            "rate" | "suspend" => self.rate(op, req)?,
+            "skip" => {
+                let mut change = req.clone();
+                change["completed"] = true.into();
+                self.mutate("skip", &change)?
+            }
             "move" => self.move_group(field(req, "id")?, field(req, "space")?)?,
             "copy" => self.copy_group(field(req, "id")?)?,
             "reorder" => self.reorder(field(req, "id")?, field(req, "direction")?)?,
@@ -563,6 +629,9 @@ impl Store {
             _ => return Err("Unknown write operation".into()),
         };
         self.generation += 1;
+        if matches!(op, "series" | "update" | "skip" | "copy") {
+            self.catch_up(req)?;
+        }
         self.note(&id)
     }
 }

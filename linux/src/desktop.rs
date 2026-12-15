@@ -14,13 +14,17 @@ use gtk::{gio, glib};
 use serde_json::{Value, json};
 
 mod capture;
+mod chart;
 mod details;
 mod forms;
+mod journal;
 mod layout;
+mod review;
 mod spaces;
 #[cfg(test)]
 mod tests;
 mod tray;
+mod weekly;
 
 const APP_ID: &str = if cfg!(feature = "production") {
     "systems.thoughtfull.CommonplaceNext"
@@ -60,8 +64,12 @@ pub fn run(core: Arc<Core>, commands: mpsc::Receiver<String>) {
             if ui.save_after.get().is_some_and(|deadline| now >= deadline) {
                 ui.save();
             }
-            if now >= next_refresh && ui.window.is_visible() {
-                ui.refresh(false);
+            if now >= next_refresh {
+                if ui.window.is_visible() {
+                    ui.refresh(false);
+                } else {
+                    ui.layout.routines.background(&ui);
+                }
                 next_refresh = now + Duration::from_millis(750);
             }
             glib::ControlFlow::Continue
@@ -179,6 +187,7 @@ impl Workspace {
         let w = &self.window;
         self.capture.connect(ui);
         details::connect(ui);
+        weekly::connect(ui);
         w.connect_close_request(glib::clone!(
             #[weak]
             ui,
@@ -295,6 +304,11 @@ impl Workspace {
                 move || ui.sync()
             ),
         );
+        l.kind.connect_selected_notify(glib::clone!(
+            #[weak]
+            ui,
+            move |_| ui.filter_changed()
+        ));
         l.scope.connect_selected_notify(glib::clone!(
             #[weak]
             ui,
@@ -406,6 +420,7 @@ impl Workspace {
             };
             self.loading.set(true);
             self.layout.scope.set_selected(0);
+            self.layout.kind.set_selected(0);
             self.layout.search.set_text("");
             self.layout.set_view(if target["trashed"] == true {
                 "trash"
@@ -483,6 +498,9 @@ impl Workspace {
             self.layout.update_spaces(&old, &status);
             self.loading.set(false);
         }
+        self.layout
+            .routines
+            .refresh(self, force || status["generation"] != old["generation"]);
         let today = Local::now().date_naive();
         if (force || status["generation"] != old["generation"] || self.today.get() != today)
             && !self.dirty.get()
@@ -499,6 +517,12 @@ impl Workspace {
         let status = self.status.borrow();
         let view = l.view();
         let mut request = json!({"op":"list", "view":view});
+        l.kind.set_visible(view == "all");
+        if view == "all"
+            && let Some(kind) = weekly::kind(l.kind.selected())
+        {
+            request["kind"] = kind.into();
+        }
         if let Some(space) = l
             .scope
             .selected()
