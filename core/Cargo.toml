@@ -19,6 +19,7 @@ bindgen = ["mobile", "uniffi/cli"]
 [dependencies]
 base64 = "0.22.1"
 blake3 = "1.8.7"
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 getrandom = "0.3.4"
 iroh = "1.4.1"
 iroh-mdns-address-lookup = "0.6.1"

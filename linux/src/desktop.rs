@@ -14,6 +14,8 @@ use gtk::{gio, glib};
 use serde_json::{Value, json};
 
 mod capture;
+mod details;
+mod forms;
 mod layout;
 mod spaces;
 #[cfg(test)]
@@ -145,6 +147,8 @@ struct Workspace {
     loading: Cell<bool>,
     dirty: Cell<bool>,
     skipped: RefCell<Vec<String>>,
+    history: RefCell<Vec<details::Location>>,
+    today: Cell<chrono::NaiveDate>,
 }
 
 impl Workspace {
@@ -162,6 +166,8 @@ impl Workspace {
             loading: Cell::default(),
             dirty: Cell::default(),
             skipped: RefCell::default(),
+            history: RefCell::default(),
+            today: Cell::new(Local::now().date_naive()),
         });
         ui.connect();
         ui
@@ -172,6 +178,7 @@ impl Workspace {
         let l = &self.layout;
         let w = &self.window;
         self.capture.connect(ui);
+        details::connect(ui);
         w.connect_close_request(glib::clone!(
             #[weak]
             ui,
@@ -253,7 +260,7 @@ impl Workspace {
                         ui.window
                             .clipboard()
                             .set_text(&format!("commonplace:note/{id}"));
-                        ui.toast("Memo link copied");
+                        ui.toast("Note link copied");
                     }
                 }
             ),
@@ -293,11 +300,25 @@ impl Workspace {
             ui,
             move |_| ui.filter_changed()
         ));
-        l.inbox.connect_toggled(glib::clone!(
-            #[weak]
-            ui,
-            move |_| ui.filter_changed()
-        ));
+        for (index, tab) in l.modes.iter().enumerate() {
+            tab.connect_toggled(glib::clone!(
+                #[weak]
+                ui,
+                move |tab| if tab.is_active() {
+                    ui.filter_changed()
+                }
+            ));
+            action(
+                w,
+                layout::VIEWS[index].0,
+                &[&format!("<Ctrl>{}", index + 1)],
+                glib::clone!(
+                    #[weak]
+                    tab,
+                    move || tab.set_active(true)
+                ),
+            );
+        }
         l.search.connect_search_changed(glib::clone!(
             #[weak]
             ui,
@@ -351,7 +372,11 @@ impl Workspace {
                 } else if !ui.layout.search.text().is_empty() {
                     ui.layout.search.set_text("");
                 } else {
-                    ui.capture();
+                    match ui.layout.view() {
+                        "execute" => ui.layout.set_view("plan"),
+                        "plan" | "review" | "trash" => ui.layout.set_view("all"),
+                        _ => ui.capture(),
+                    }
                 }
             }
         ));
@@ -370,19 +395,23 @@ impl Workspace {
         ));
     }
 
-    fn open(&self, id: Option<&str>) {
+    fn open(self: &Rc<Self>, id: Option<&str>) {
         self.window.present();
         if !self.save() {
             return;
         }
         if let Some(id) = id {
-            if self.request(json!({"op":"get", "id":id})).is_none() {
+            let Some(target) = self.request(json!({"op":"get", "id":id})) else {
                 return;
-            }
+            };
             self.loading.set(true);
             self.layout.scope.set_selected(0);
             self.layout.search.set_text("");
-            self.layout.all.set_active(true);
+            self.layout.set_view(if target["trashed"] == true {
+                "trash"
+            } else {
+                "all"
+            });
             self.loading.set(false);
             self.skipped.borrow_mut().clear();
             self.refresh(true);
@@ -428,14 +457,14 @@ impl Workspace {
         }
     }
 
-    fn sync(&self) {
+    fn sync(self: &Rc<Self>) {
         if self.save() && self.request(json!({"op":"sync"})).is_some() {
             self.toast("Sync requested");
             self.refresh(true);
         }
     }
 
-    fn filter_changed(&self) {
+    fn filter_changed(self: &Rc<Self>) {
         if self.loading.get() || !self.save() {
             return;
         }
@@ -443,7 +472,7 @@ impl Workspace {
         self.reload(None);
     }
 
-    fn refresh(&self, force: bool) {
+    fn refresh(self: &Rc<Self>, force: bool) {
         let Some(new) = self.request(json!({"op":"status"})) else {
             return;
         };
@@ -454,21 +483,22 @@ impl Workspace {
             self.layout.update_spaces(&old, &status);
             self.loading.set(false);
         }
-        if (force || status["generation"] != old["generation"]) && !self.dirty.get() {
+        let today = Local::now().date_naive();
+        if (force || status["generation"] != old["generation"] || self.today.get() != today)
+            && !self.dirty.get()
+        {
+            self.today.set(today);
             drop(status);
             let current = self.current.borrow()["id"].as_str().map(str::to_owned);
             self.reload(current.as_deref());
         }
     }
 
-    fn reload(&self, desired: Option<&str>) {
+    fn reload(self: &Rc<Self>, desired: Option<&str>) {
         let l = &self.layout;
         let status = self.status.borrow();
-        let mut request = json!({"op":"list"});
-        let inbox = l.inbox.is_active();
-        if inbox {
-            request["inbox"] = true.into();
-        }
+        let view = l.view();
+        let mut request = json!({"op":"list", "view":view});
         if let Some(space) = l
             .scope
             .selected()
@@ -496,7 +526,12 @@ impl Workspace {
             && let Some(id) = desired
             && !notes.iter().any(|note| note["id"] == id)
             && let Ok(note) = call(&self.core, json!({"op":"get","id":id}))
-            && (!inbox || note["inbox"] == true)
+            && match view {
+                "inbox" => note["inbox"] == true && note["trashed"] != true,
+                "all" => note["trashed"] != true,
+                "trash" => note["trashed"] == true,
+                _ => self.current.borrow()["version"] == note["version"],
+            }
             && (request_space.is_null() || note["space"] == request_space)
         {
             notes.insert(0, note);
@@ -510,20 +545,24 @@ impl Workspace {
             .unwrap_or(0);
         drop(active);
         let selected = notes.get(current_index).cloned().unwrap_or_default();
-        if *self.notes.borrow() != notes || l.inbox.is_active() != l.rendered_inbox.get() {
-            l.render_rows(&status, &notes);
+        if *self.notes.borrow() != notes || view != l.rendered_view.get() {
+            l.render_rows(&self.core, &status, &notes);
             *self.notes.borrow_mut() = notes;
         }
         l.display(
             &status,
             &selected,
             current_index,
+            self.notes.borrow().len(),
             !self.skipped.borrow().is_empty(),
         );
+        self.loading.set(true);
+        l.panel.display(self, &selected);
+        self.loading.set(false);
         self.load(selected);
     }
 
-    fn select(&self, index: i32) {
+    fn select(self: &Rc<Self>, index: i32) {
         if !self.save() {
             return;
         }
@@ -624,8 +663,8 @@ impl Workspace {
         dialog.present(Some(&self.window));
     }
 
-    fn process(&self) {
-        if !self.save() || self.current.borrow().is_null() {
+    fn process(self: &Rc<Self>) {
+        if !self.save() || self.current.borrow().is_null() || self.layout.view() == "trash" {
             return;
         }
         let note = self.current.borrow();
@@ -636,7 +675,7 @@ impl Workspace {
             self.toast(if to_inbox {
                 "Returned to Inbox"
             } else {
-                "Kept as a memo"
+                "Processed"
             });
             self.reload(None);
         }

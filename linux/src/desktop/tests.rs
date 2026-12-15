@@ -62,11 +62,12 @@ fn capture_edit_process() {
     ui.process();
     assert_eq!(get()["inbox"], false);
     assert!(ui.current.borrow().is_null());
-    ui.layout.all.set_active(true);
+    ui.layout.set_view("all");
     assert_eq!(ui.current.borrow()["id"], id);
     ui.process();
     assert_eq!(get()["inbox"], true);
 
+    follow_through(&ui, &work, &id);
     ui.layout.editor.buffer().set_text("Local draft");
     call(&core, json!({"op":"edit","id":id,"body":"Another update"})).unwrap();
     ui.refresh(false);
@@ -76,4 +77,102 @@ fn capture_edit_process() {
     assert!(ui.layout.recover.is_visible());
     ui.window.destroy();
     ui.capture.window.destroy();
+}
+
+// GTK initialises once on a single thread. Exercise the second workflow in
+// that same application and library, with a second space already available.
+fn follow_through(ui: &Rc<Workspace>, work: &Value, original: &Value) {
+    let run = |name| {
+        gtk::prelude::WidgetExt::activate_action(&ui.window, name, None).unwrap();
+    };
+    let submit = || {
+        let dialog = ui.window.visible_dialog().expect("open form");
+        dialog
+            .default_widget()
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+    };
+    let project = call(&ui.core, json!({"op":"capture","body":"Kitchen garden"})).unwrap();
+    let id = &project["id"];
+    ui.layout.set_view("inbox");
+    ui.reload(id.as_str());
+    run("win.to-task");
+    assert_eq!(ui.current.borrow()["kind"], "task");
+    assert_eq!(ui.current.borrow()["inbox"], false);
+    run("win.execute");
+    assert_eq!(ui.current.borrow()["id"], *id);
+    run("win.to-project");
+    assert_eq!(ui.current.borrow()["kind"], "project");
+    run("win.plan");
+    assert_eq!(ui.current.borrow()["section"], "No next action");
+
+    run("win.add-task");
+    let dialog = ui.window.visible_dialog().unwrap();
+    let entry = find_entry(&dialog).expect("task title");
+    entry.set_text("Buy seeds");
+    submit();
+    let children = || call(&ui.core, json!({"op":"list","project":id})).unwrap();
+    let child = children()["notes"][0].clone();
+    assert_eq!(child["title"], "Buy seeds");
+    assert_eq!(child["inbox"], false);
+    assert_eq!(
+        call(&ui.core, json!({"op":"get","id":id})).unwrap()["body"],
+        "Kitchen garden"
+    );
+    run("win.execute");
+    assert_eq!(ui.notes.borrow().len(), 1);
+    assert_eq!(ui.current.borrow()["id"], *id);
+
+    let body = format!(
+        "Garden ideas\n[Plan](commonplace:note/{})",
+        id.as_str().unwrap()
+    );
+    call(&ui.core, json!({"op":"edit","id":original,"body":body})).unwrap();
+    ui.refresh(true);
+    assert!(ui.layout.panel.related.is_visible());
+    run("win.move");
+    submit();
+    assert_eq!(ui.current.borrow()["space"], work["id"]);
+    assert_eq!(children()["notes"][0]["space"], work["id"]);
+    assert_eq!(
+        call(&ui.core, json!({"op":"list","backlinks":id})).unwrap()["notes"][0]["id"],
+        *original
+    );
+
+    ui.visit(child["id"].as_str().unwrap());
+    run("win.details");
+    let dialog = ui.window.visible_dialog().unwrap();
+    let date = find_entry(&dialog).expect("scheduled date");
+    date.set_text("2099-03-02");
+    submit();
+    assert_eq!(ui.current.borrow()["scheduled-on"], "2099-03-02");
+    run("win.finish");
+    assert_eq!(ui.current.borrow()["completed"], true);
+    run("win.back");
+    assert_eq!(ui.current.borrow()["id"], *id);
+    run("win.review");
+    assert_eq!(ui.notes.borrow().len(), 2);
+    run("win.plan");
+    assert_eq!(ui.current.borrow()["id"], *id);
+    run("win.archive");
+    assert!(ui.current.borrow().is_null());
+    assert_eq!(children()["notes"][0]["archived"], true);
+    ui.open(original.as_str());
+    assert_eq!(ui.current.borrow()["links"][0], *id);
+}
+
+fn find_entry(widget: &impl IsA<gtk::Widget>) -> Option<adw::EntryRow> {
+    if let Some(row) = widget.dynamic_cast_ref::<adw::EntryRow>() {
+        return Some(row.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        if let Some(row) = find_entry(&widget) {
+            return Some(row);
+        }
+        child = widget.next_sibling();
+    }
+    None
 }

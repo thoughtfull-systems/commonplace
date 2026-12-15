@@ -47,7 +47,7 @@ pub(super) fn inset(widget: &impl IsA<gtk::Widget>, x: i32, y: i32) {
     widget.set_margin_bottom(y);
 }
 
-fn button(icon: &str, tooltip: &str, action: &str) -> gtk::Button {
+pub(super) fn button(icon: &str, tooltip: &str, action: &str) -> gtk::Button {
     gtk::Button::builder()
         .icon_name(icon)
         .tooltip_text(tooltip)
@@ -104,8 +104,8 @@ pub(super) struct Layout {
     pub split: adw::OverlaySplitView,
     pub scope: gtk::DropDown,
     pub search: gtk::SearchEntry,
-    pub inbox: gtk::ToggleButton,
-    pub all: gtk::ToggleButton,
+    pub modes: Vec<gtk::ToggleButton>,
+    pub panel: details::Panel,
     pub list: gtk::ListBox,
     pub editor: gtk::TextView,
     pub save_status: gtk::Label,
@@ -113,7 +113,7 @@ pub(super) struct Layout {
     pub skip: gtk::Button,
     pub empty_button: gtk::Button,
     pub recover: gtk::Button,
-    pub rendered_inbox: Cell<bool>,
+    pub rendered_view: Cell<&'static str>,
     stack: gtk::Stack,
     empty: adw::StatusPage,
     selection: gtk::Box,
@@ -129,8 +129,9 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
     header.set_title_widget(Some(&label(TITLE, "title")));
     let menu_model = gio::Menu::new();
     menu_model.append(Some("Quick capture"), Some("win.new"));
-    menu_model.append(Some("Find a memo"), Some("win.find"));
-    menu_model.append(Some("Copy memo link"), Some("win.link"));
+    menu_model.append(Some("New note…"), Some("win.create"));
+    menu_model.append(Some("Find a note"), Some("win.find"));
+    menu_model.append(Some("Copy note link"), Some("win.link"));
     menu_model.append(Some("Spaces and devices"), Some("win.spaces"));
     menu_model.append(Some("Sync now"), Some("win.sync"));
     menu_model.append(Some("Quit"), Some("win.quit"));
@@ -149,21 +150,28 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
     let scope = gtk::DropDown::from_strings(&["All spaces"]);
     scope.set_tooltip_text(Some("Filter by space"));
     let search = gtk::SearchEntry::builder()
-        .placeholder_text("Find a memo")
+        .placeholder_text("Find a note")
         .search_delay(120)
         .build();
-    search.set_tooltip_text(Some("Find a memo (Ctrl+F)"));
+    search.set_tooltip_text(Some("Find a note (Ctrl+F)"));
     search.add_css_class("memo-search");
     let modes = gtk::Box::new(Horizontal, 0);
     modes.add_css_class("linked");
     modes.add_css_class("memo-modes");
-    modes.set_homogeneous(true);
-    let inbox = gtk::ToggleButton::with_label("Inbox");
-    let all = gtk::ToggleButton::with_label("All memos");
-    all.set_group(Some(&inbox));
-    inbox.set_active(true);
-    modes.append(&inbox);
-    modes.append(&all);
+    modes.set_halign(Align::Fill);
+    let mut tabs = Vec::new();
+    for (index, (_, title)) in VIEWS.into_iter().enumerate() {
+        let tab = gtk::ToggleButton::with_label(title);
+        if title == "Trash" {
+            tab.set_icon_name("user-trash-symbolic");
+        }
+        tab.set_tooltip_text(Some(&format!("{title} (Ctrl+{})", index + 1)));
+        tab.set_group(tabs.first());
+        tab.set_hexpand(true);
+        modes.append(&tab);
+        tabs.push(tab);
+    }
+    tabs[0].set_active(true);
     let controls = gtk::Box::new(Vertical, 10);
     inset(&controls, 14, 12);
     controls.append(&scope);
@@ -214,16 +222,18 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
         "Toggle sidebar (Ctrl+B)",
         "win.sidebar",
     ));
+    let panel_controls = details::Panel::new();
+    toolbar.pack_start(&panel_controls.back);
     let selection = gtk::Box::new(Horizontal, 6);
     let copy = button(
         "edit-copy-symbolic",
-        "Copy memo link (Ctrl+Shift+C)",
+        "Copy note link (Ctrl+Shift+C)",
         "win.link",
     );
     selection.append(&copy);
     let skip = gtk::Button::builder()
         .label("Skip")
-        .tooltip_text("Skip this memo for this pass")
+        .tooltip_text("Skip this note for this pass")
         .build();
     let process = gtk::Button::builder()
         .action_name("win.process")
@@ -240,7 +250,9 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
         .tightening_threshold(490)
         .child(&editor)
         .build();
+    page.append(&panel_controls.heading);
     page.append(&scroll(&clamp));
+    page.append(&panel_controls.related);
     let metadata = label("", "secondary");
     metadata.set_hexpand(true);
     let save_status = label("", "secondary");
@@ -271,7 +283,7 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
     let split = adw::OverlaySplitView::builder()
         .sidebar(&panel)
         .content(&content)
-        .min_sidebar_width(272.)
+        .min_sidebar_width(302.)
         .max_sidebar_width(360.)
         .sidebar_width_fraction(0.3)
         .build();
@@ -287,6 +299,7 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
         .build();
     let narrow = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 760sp").unwrap());
     narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
+    narrow.add_setter(&skip, "label", Some(&"›".to_value()));
     narrow.add_setter(&copy, "visible", Some(&false.to_value()));
     narrow.add_setter(&toolbar, "show-title", Some(&false.to_value()));
     window.add_breakpoint(narrow);
@@ -296,8 +309,8 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
             split,
             scope,
             search,
-            inbox,
-            all,
+            modes: tabs,
+            panel: panel_controls,
             list,
             editor,
             save_status,
@@ -313,12 +326,32 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
             sync_status,
             metadata,
             recover,
-            rendered_inbox: Cell::default(),
+            rendered_view: Cell::default(),
         },
     )
 }
 
+pub(super) const VIEWS: [(&str, &str); 6] = [
+    ("inbox", "Inbox"),
+    ("execute", "Execute"),
+    ("plan", "Plan"),
+    ("review", "Review"),
+    ("all", "All"),
+    ("trash", "Trash"),
+];
+
 impl Layout {
+    pub fn view(&self) -> &'static str {
+        let index = self.modes.iter().position(|b| b.is_active()).unwrap_or(0);
+        VIEWS[index].0
+    }
+
+    pub fn set_view(&self, view: &str) {
+        if let Some(i) = VIEWS.iter().position(|(name, _)| *name == view) {
+            self.modes[i].set_active(true);
+        }
+    }
+
     pub fn update_spaces(&self, previous: &Value, status: &Value) {
         let all = spaces(status);
         let old = spaces(previous);
@@ -363,16 +396,45 @@ impl Layout {
             });
     }
 
-    pub fn render_rows(&self, status: &Value, notes: &[Value]) {
-        self.rendered_inbox.set(self.inbox.is_active());
+    pub fn render_rows(&self, core: &Core, status: &Value, notes: &[Value]) {
+        self.rendered_view.set(self.view());
         self.list.remove_all();
+        let sections = notes
+            .iter()
+            .map(|note| note["section"].as_str().map(str::to_owned))
+            .collect::<Vec<_>>();
+        self.list.set_header_func(move |row, previous| {
+            let section =
+                |r: &gtk::ListBoxRow| sections.get(r.index() as usize).and_then(Option::as_deref);
+            if let Some(name) = section(row)
+                && previous.and_then(section) != Some(name)
+            {
+                let title = label(name, "heading");
+                title.add_css_class("accent");
+                inset(&title, 12, 8);
+                row.set_header(Some(&title));
+            } else {
+                row.set_header(gtk::Widget::NONE);
+            }
+        });
         for note in notes {
             let col = gtk::Box::new(Vertical, 4);
             let subject = note["title"]
                 .as_str()
                 .filter(|t| !t.trim().is_empty())
                 .unwrap_or("Untitled");
-            col.append(&label(subject, "heading"));
+            let line = gtk::Box::new(Horizontal, 6);
+            let icon = match note["kind"].as_str() {
+                Some("task") if note["completed"] == true => "emblem-ok-symbolic",
+                Some("task") => "checkbox-symbolic",
+                Some("project") => "folder-symbolic",
+                _ => "text-x-generic-symbolic",
+            };
+            let kind = gtk::Image::from_icon_name(icon);
+            kind.add_css_class("accent");
+            line.append(&kind);
+            line.append(&label(subject, "heading"));
+            col.append(&line);
             let preview = note["body"]
                 .as_str()
                 .unwrap_or_default()
@@ -380,11 +442,14 @@ impl Layout {
                 .skip(1)
                 .map(str::trim)
                 .find(|s| !s.is_empty());
-            if let Some(preview) = preview {
+            let summary = details::summary(core, note);
+            if !summary.is_empty() {
+                col.append(&label(&summary, "memo-preview"));
+            } else if let Some(preview) = preview {
                 col.append(&label(preview, "memo-preview"));
             }
             let row = gtk::Box::new(Horizontal, 6);
-            if note["inbox"] == true && self.all.is_active() {
+            if note["inbox"] == true && self.view() == "all" {
                 let icon = gtk::Image::from_icon_name("mail-unread-symbolic");
                 icon.add_css_class("accent");
                 icon.set_tooltip_text(Some("In Inbox"));
@@ -399,15 +464,18 @@ impl Layout {
         }
     }
 
-    pub fn display(&self, status: &Value, note: &Value, index: usize, skipped: bool) {
-        let count = self.list.observe_children().n_items();
-        let inbox = self.inbox.is_active();
-        self.summary.set_label(&match (count, inbox) {
-            (1, true) => "1 to process".into(),
-            (_, true) => format!("{count} to process"),
-            (1, false) => "1 memo".into(),
-            _ => format!("{count} memos"),
-        });
+    pub fn display(&self, status: &Value, note: &Value, index: usize, count: usize, skipped: bool) {
+        let view = self.view();
+        let inbox = view == "inbox";
+        let title = match view {
+            "execute" => "Ready to do",
+            "plan" => "To plan",
+            "review" => "To review",
+            "inbox" => "To process",
+            "trash" => "Trash",
+            _ => "All notes",
+        };
+        self.summary.set_label(&format!("{title}   ·   {count}"));
         self.selection.set_visible(!note.is_null());
         if note.is_null() {
             self.heading.set_label("");
@@ -415,15 +483,34 @@ impl Layout {
                 (
                     "emblem-ok-symbolic",
                     "End of this pass",
-                    "Skipped memos are still in your Inbox.",
+                    "Skipped notes are still in your Inbox.",
                     "Review skipped",
                 )
             } else if !self.search.text().is_empty() {
                 (
                     "edit-find-symbolic",
-                    "No matching memos",
+                    "No matching notes",
                     "Try different words or change the space.",
                     "Clear search",
+                )
+            } else if view == "execute" {
+                (
+                    "emblem-ok-symbolic",
+                    "Nothing to do now",
+                    "Check Plan for projects that need a next action.",
+                    "Open Plan",
+                )
+            } else if matches!(view, "plan" | "review" | "trash") {
+                let message = match view {
+                    "review" => "Nothing to review",
+                    "trash" => "Trash is empty",
+                    _ => "Nothing to plan",
+                };
+                (
+                    "emblem-ok-symbolic",
+                    message,
+                    "Browse your notes or capture a new idea.",
+                    "All notes",
                 )
             } else if inbox {
                 (
@@ -435,7 +522,7 @@ impl Layout {
             } else {
                 (
                     "folder-documents-symbolic",
-                    "No memos here",
+                    "No notes here",
                     "Quick capture saves to your default space.",
                     "Quick capture",
                 )
@@ -449,8 +536,13 @@ impl Layout {
             self.list
                 .select_row(self.list.row_at_index(index as i32).as_ref());
             self.heading.set_label(space_name(status, &note["space"]));
+            self.process.set_visible(view != "trash");
             self.process.set_label(if note["inbox"] == true {
-                "Keep memo"
+                if note["kind"] == "memo" {
+                    "Keep memo"
+                } else {
+                    "Process"
+                }
             } else {
                 "To Inbox"
             });

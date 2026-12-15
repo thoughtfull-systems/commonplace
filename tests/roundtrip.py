@@ -146,3 +146,33 @@ with ExitStack() as stack:
     assert populated.call("get", uri)["body"] == "Via the hub"
     assert all(not space["peers"] for space in populated.call("status")["spaces"])
     print("Joining kept existing local captures and defaults. Unpairing kept the local copy.")
+
+    # A move syncs independently on the two spaces. One peer has both spaces,
+    # the other only the source. The reference is a Markdown link, not a child.
+    work = desktop.call("create-space", "Work")["id"]
+    phone.call("join", "-", data=desktop.call("invite", work)["ticket"])
+    server.start()
+    project = desktop.call("convert", uri, "project")["id"]
+    task = desktop.call("create", "task", "Finish draft", "--project", project)["id"]
+    reference = desktop.call("create", "memo", f"Read [[{project}|the project]]")["id"]
+    desktop.call("sync")
+    wait_for(lambda: all(len(p.call("list", "--project", project)["notes"]) == 1
+                         for p in (phone, server)), 40)
+    assert phone.call("execute")["notes"][0]["id"] == project
+    desktop.stop()
+    phone.call("complete", task)
+    phone.call("move", uri, work)
+    phone.stop()
+    phone.start()
+    assert phone.call("get", task)["completed"]
+    desktop.start()
+    phone.call("sync")
+    wait_for(lambda: any(n["id"] == project for n in desktop.call("list", "--space", work)["notes"]), 40)
+    wait_for(lambda: all(n["id"] not in (project, task) for n in server.call("list")["notes"]), 40)
+    assert desktop.call("get", uri)["space"] == work
+    assert desktop.call("get", task)["completed"]
+    assert desktop.call("plan")["notes"][0]["id"] == project
+    assert desktop.call("backlinks", uri)["notes"][0]["id"] == reference
+    assert server.call("get", reference)["space"] == personal
+    server.call("get", uri, fail=True)
+    print("Offline project move preserved links and completed tasks. A source-only peer lost access.")

@@ -1,8 +1,8 @@
 # Commonplace
 
-A private, local-first notebook for one person across multiple devices. The first working milestone is **quick capture**. Everything you capture becomes a Markdown memo in the Inbox of this device’s default space. You can edit, search, keep, and requeue it offline.
+A private, local-first notebook for one person across multiple devices. Quick capture always saves a Markdown memo to Inbox in this device’s default space. Keep the memo, turn it into a task or project, or leave it for the next pass. Notes, links, and work lists are available offline.
 
-The [reboot plan](REBOOT.md) covers the later work, including tasks, projects, journals, spaced review, files, and cross-space moves. This build starts with an empty library and leaves the earlier apps alone.
+The [reboot plan](REBOOT.md) covers the later work, including recurring tasks, journals, spaced review, and files. This build starts with an empty library and leaves the earlier apps alone.
 
 ## Try it on Linux
 
@@ -13,7 +13,7 @@ cargo build --locked -p commonplace
 ./target/debug/commonplace
 ```
 
-Press **Ctrl+N** to capture and **Ctrl+Enter** to save. Bind `commonplace capture` to a desktop shortcut for capture from any window. The first line supplies the title. **Keep memo** clears the Inbox flag and keeps the note searchable in **All memos**. **Skip** leaves it in Inbox. **Ctrl+F** searches, **Ctrl+Shift+C** copies a note link, and **F5** requests sync.
+Press **Ctrl+N** to capture and **Ctrl+Enter** to save. Bind `commonplace capture` to a desktop shortcut for capture from any window. The first line supplies the title. **Keep memo** clears the Inbox flag and keeps the note searchable in **All notes**. **Skip** leaves it in Inbox. **Ctrl+F** searches, **Ctrl+Shift+C** copies a note link, and **F5** requests sync.
 
 The CLI starts the local instance if necessary. Closing the main window leaves it running. Use **Ctrl+Q** or `commonplace stop` to quit. The examples use the Cargo binary. The Nix development package installs it as `commonplace-dev`.
 
@@ -29,6 +29,16 @@ memo=$(printf '# Reading list\nRead the two new essays.' | "$app" capture -)
 ```
 
 Note IDs and `commonplace:note/<id>` links work interchangeably. For a guarded edit, pass `--expected HASH` after the ID using the `version` returned by `--json get`. See [the local API](docs/api.md) for the shared command format.
+
+## Follow through on a capture
+
+1. Capture a thought such as “Plan the winter garden”. Link to it from a gardening note. Convert the capture into a task, then promote it to a project when you identify several steps. Every link still targets the same ID.
+2. Open **Plan** to find the project with no next action. Add “Order seeds” and “Sow seeds” there. New tasks use the project’s space. Put the second task on hold until the first one is complete.
+3. **Execute** shows the project and lets you choose a step inside it. A project task with its own schedule or deadline also appears individually when that date arrives. Standalone tasks appear as soon as they’re available. The project stays open when you finish the last task.
+4. **Review** shows GTD work including upcoming deadlines, open projects, waits, Someday, Maybe, and the past seven calendar days of completions. The spaced repetition queue is planned separately.
+5. Move the project to another space to take all its tasks along, including completed tasks. The gardening note stays where it is. Both the old link and the backlink continue to work on devices with access to both spaces.
+
+See the [CLI walkthrough](docs/cli.md) for the same workflow in a terminal.
 
 ## Pair a phone and try an offline edit
 
@@ -54,7 +64,8 @@ Each pair exchanges only the spaces you paired. To sync through a machine that s
 cargo test --locked --workspace
 commonplace-test-display cargo test --locked -p commonplace desktop::tests::capture_edit_process -- --ignored
 cargo build --locked -p commonplace
+python3 tests/follow_through.py
 python3 tests/roundtrip.py
 ```
 
-The last test starts isolated Linux peers with real local sockets. It covers a first-run invite, pairing, offline capture and restarts, CLI edits, search, propagation through an intermediary, and backup restoration. Pass a headless binary as its first argument to exercise that build. The [Android test instructions](docs/android.md) cover the Kotlin-to-Rust round trip and device test.
+The last test starts isolated Linux peers with real local sockets. It covers a first-run invite, pairing, offline capture and restarts, CLI edits, search, propagation through an intermediary, backup restoration, and a project move between independently paired spaces. Pass a headless binary as its first argument to exercise that build. The [Android test instructions](docs/android.md) cover the Kotlin-to-Rust round trip and device test.

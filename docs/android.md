@@ -16,9 +16,26 @@ The Android profile supplies Gradle, JDK 17, SDK 36, NDK 28.2.13676358, cargo-nd
 
 - Open **Commonplace Dev** and tap **Capture**. You can also share plain text from another app, long-press the launcher icon for **Quick capture**, or add its tile from the Quick Settings editor.
 - **Save memo** writes to the device's default space even if you were browsing another space. This works offline. The first line supplies the title.
-- **Inbox** shows one capture at a time. **Skip** moves on for this pass. **Keep memo** removes the Inbox flag and keeps the memo available under **All memos**.
-- Open **All memos** to search, edit Markdown or send an item back to Inbox. Edits autosave. If a peer changed the body while you were typing, use **Save a copy** to keep your draft as another capture.
-- **Copy link** copies the stable note URI. Android can open these links, subject to support from the app displaying the link.
+- **Inbox** shows one queued note at a time. **Skip** leaves it queued for later. **Keep memo** or **Process** clears the flag. **Make task** and **Make project** also clear it and open the converted note.
+- **New** creates a memo, task or project directly in the device’s default space, outside Inbox. In a project, **Add task** creates the task in the project’s space.
+- **All** searches across kinds. Use the **All notes** menu to show just memos, tasks, projects or Trash. Markdown edits autosave. If a peer changed the body while you were typing, use **Save a copy in Inbox** to keep your draft.
+
+## Work from a project
+
+1. Open a task and use **Edit details** to select a project in its space. A task with no project stands alone. Open a project to check off tasks, add another step, or use **Move** next to a task to reorder it.
+2. Set a schedule, deadline or list in **Edit details**. The phone’s local calendar determines today. The project and each task keep independent dates and lists.
+3. Under **Waiting for**, choose **Something** for a reason such as “Delivery”, or **A task** for one prerequisite. Choose **None** to clear a wait. Completing the prerequisite lifts the block automatically.
+4. **Execute** shows available projects and standalone tasks. A project task gets an individual row when its own schedule or deadline brings it into view. Check the box next to a row to complete it.
+5. **Plan** shows the notes set aside with **Actions → Add to Plan** and active projects without a next action. Completing a project’s last task leaves the project open. Complete the project separately or give it another task.
+6. **Review** groups open projects, waiting items, dates and deadlines, Someday, Maybe and work completed over the last seven days.
+
+## Link and move notes
+
+In the editor, select text and tap **Insert link** to use the selection as a Markdown link label. Without a selection, the target’s title becomes the label. Follow **Links** or **Backlinks** below the body, then use Android Back to return. **Copy link** puts the stable note URI on the clipboard.
+
+**Actions** lets you convert a memo to a task or project, promote a task to a project, or return a note to Inbox. Conversions preserve the ID, body and referring links. **Move to space** preserves those links too. Moving a project takes all its tasks along. To move a task separately, first clear its project under **Edit details**. A device missing the destination space will show the link as unavailable.
+
+**Make a copy** gives the new note a separate ID. Copying a project starts its copied tasks incomplete. Archived notes stay searchable in **All**. To restore a trashed note, select **All → All notes → Trash**. Archiving and trashing a project also affect its tasks.
 
 ## Pair with a Linux peer
 
@@ -31,14 +48,14 @@ Data changes trigger sync while the process is running. WorkManager periodically
 
 ## Verify without a phone
 
-The regular JVM tests load the host Rust library through the generated Kotlin API. To also exercise offline capture, a restart of an isolated Linux service, Inbox delivery and the CLI edit round trip, build the Linux binary first. Then run
+The JVM tests load the host Rust library through the generated Kotlin API. They check conversion, Markdown links, offline moves across restart, project tasks and the focused views. To also exercise offline capture, a restart of an isolated Linux service, Inbox delivery, a CLI edit and a project move between two paired spaces, build the current Linux binary first. Then run
 
 ```sh
 COMMONPLACE_TEST_CLI="$PWD/target/debug/commonplace" \
   devenv --profile android shell -- android/build.sh testDebugUnitTest --rerun
 ```
 
-This optional test uses temporary libraries and local sockets. It requires permission to bind network sockets. For the native Android loader and persistence test, select an isolated emulator before running `devenv --profile android shell -- android/build.sh connectedDebugAndroidTest`.
+These optional tests use temporary libraries and require permission to bind local network sockets. For the native Android loader and persistence test, select an isolated emulator before running `devenv --profile android shell -- android/build.sh connectedDebugAndroidTest`.
 
 ### If pairing times out
 

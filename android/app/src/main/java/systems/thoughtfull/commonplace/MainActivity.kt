@@ -9,7 +9,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -25,6 +25,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.time.LocalDate
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -51,7 +53,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun ColumnScope.LibraryScreen(library: Library, initialNote: String?, invitation: String?) {
     var status by remember { mutableStateOf<Status?>(null) }
-    var selected by rememberSaveable { mutableStateOf(initialNote) }
+    var history by rememberSaveable { mutableStateOf(listOfNotNull(initialNote)) }
     var settings by rememberSaveable { mutableStateOf(invitation != null) }
     var failure by remember { mutableStateOf<String?>(null) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -87,14 +89,16 @@ private fun ColumnScope.LibraryScreen(library: Library, initialNote: String?, in
         return
     }
 
-    val note = selected
+    val note = history.lastOrNull()
     val sessions = rememberSaveableStateHolder()
     BackHandler(enabled = settings) { settings = false }
     when {
         settings -> Spaces(library, state, invitation, { status = it }) { settings = false }
-        note != null -> Editor(library, note, state) { selected = null }
+        note != null -> key(note) {
+            Editor(library, note, state, open = { history = history + it }, done = { history = history.dropLast(1) })
+        }
         else -> sessions.SaveableStateProvider("browser") {
-            Browser(library, state, { selected = it }, { settings = true })
+            Browser(library, state, { history = listOf(it) }, { settings = true })
         }
     }
 }
@@ -102,29 +106,54 @@ private fun ColumnScope.LibraryScreen(library: Library, initialNote: String?, in
 @Composable
 private fun Browser(library: Library, status: Status, edit: (String) -> Unit, settings: () -> Unit) {
     val context = LocalContext.current
-    var inbox by rememberSaveable { mutableStateOf(true) }
+    var view by rememberSaveable { mutableStateOf("inbox") }
+    val inbox = view == "inbox"
+    var filter by rememberSaveable { mutableStateOf("All notes") }
+    var search by rememberSaveable { mutableStateOf("") }
+    val query = if (view == "all") search else ""
+    val kind = if (view == "all") when (filter) {
+        "Memos" -> "memo"
+        "Tasks" -> "task"
+        "Projects" -> "project"
+        else -> null
+    } else null
+    val effectiveView = if (view == "all" && filter == "Trash") "trash" else view
+    var create by rememberSaveable { mutableStateOf(false) }
     var space by rememberSaveable { mutableStateOf<String?>(null) }
     var choosing by remember { mutableStateOf(false) }
-    var search by rememberSaveable { mutableStateOf("") }
-    var notes by remember(inbox, space) { mutableStateOf<List<Memo>?>(null) }
+    var blockers by remember { mutableStateOf(emptyMap<String, Note>()) }
+    var notes by remember(view, space, filter) { mutableStateOf<List<Note>?>(null) }
     var failure by remember { mutableStateOf<String?>(null) }
     var retry by remember { mutableIntStateOf(0) }
     var skipped by rememberSaveable(space) { mutableStateOf(listOf<String>()) }
     val process = rememberAction()
     val scope = space?.takeIf { id -> status.spaces.any { it.id == id } }
-    val query = if (inbox) "" else search
+    var day by remember { mutableStateOf(LocalDate.now()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000)
+            day = LocalDate.now()
+        }
+    }
 
-    LaunchedEffect(status.generation, inbox, scope, query, retry) {
+    LaunchedEffect(status.generation, effectiveView, scope, kind, query, retry, day) {
         try {
             failure = null
             if (query.isNotBlank()) delay(140)
-            notes = library.list(inbox, scope, query)
+            val result = library.list(effectiveView, scope, query, kind)
+            notes = result
+            blockers = library.resolve(result.mapNotNull { it.blocker })
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             notes = null
-            failure = e.message ?: "Unable to load memos"
+            failure = e.message ?: "Unable to load notes"
         }
+    }
+
+    if (create) NewNote(library, status.spaceName(status.captureSpace), cancel = { create = false }) {
+        create = false
+        edit(it.id)
     }
 
     Heading(stringResource(R.string.app_name)) {
@@ -149,17 +178,25 @@ private fun Browser(library: Library, status: Status, edit: (String) -> Unit, se
                 }
             }
         }
+        TextButton(onClick = { create = true }) { Text("New") }
         CaptureButton { context.startActivity(Intent(context, CaptureActivity::class.java)) }
     }
 
-    PrimaryTabRow(selectedTabIndex = if (inbox) 0 else 1) {
-        Tab(selected = inbox, onClick = { inbox = true }, text = { Text("Inbox") })
-        Tab(selected = !inbox, onClick = { inbox = false }, text = { Text("All memos") })
+    val views = listOf("inbox", "execute", "plan", "review", "all")
+    PrimaryTabRow(selectedTabIndex = views.indexOf(view)) {
+        views.forEach { tab ->
+            Tab(selected = view == tab, onClick = { view = tab }) {
+                Text(tab.caption(), fontSize = 13.sp, maxLines = 1, modifier = Modifier.padding(vertical = 14.dp))
+            }
+        }
     }
-    if (!inbox) {
-        OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth().padding(16.dp),
-            singleLine = true, placeholder = { Text("Search memos") }, shape = RoundedCornerShape(16.dp),
-            trailingIcon = { if (search.isNotEmpty()) TextButton(onClick = { search = "" }) { Text("Clear") } })
+    if (view == "all") {
+        Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Choice(filter, listOf("All notes", "Memos", "Tasks", "Projects", "Trash")) { filter = it }
+            OutlinedTextField(search, { search = it }, Modifier.weight(1f),
+                singleLine = true, placeholder = { Text("Search") }, shape = RoundedCornerShape(16.dp),
+                trailingIcon = { if (search.isNotEmpty()) TextButton(onClick = { search = "" }) { Text("Clear") } })
+        }
     }
     ActionStatus(process)
     failure?.let {
@@ -181,7 +218,7 @@ private fun Browser(library: Library, status: Status, edit: (String) -> Unit, se
         } else {
             Column(Modifier.fillMaxSize().padding(18.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Label(status.spaceName(note.space), Modifier.weight(1f))
+                    Label(note.kind.caption() + "  ·  " + status.spaceName(note.space), Modifier.weight(1f))
                     Label("${pending.size} left this pass")
                 }
                 Spacer(Modifier.height(10.dp))
@@ -203,7 +240,17 @@ private fun Browser(library: Library, status: Status, edit: (String) -> Unit, se
                         }
                     }
                 }
-                Spacer(Modifier.height(14.dp))
+                if (note.kind == "memo" || note.kind == "task") {
+                    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val kinds = if (note.kind == "memo") listOf("task", "project") else listOf("project")
+                        kinds.forEach { kind ->
+                            OutlinedButton(enabled = !process.busy, modifier = Modifier.weight(1f),
+                                onClick = { process { edit(library.convert(note.id, kind).id) } }) {
+                                Text(if (kind == "task") "Make task" else "Make project")
+                            }
+                        }
+                    }
+                }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     TextButton(enabled = !process.busy, onClick = { skipped += note.id }) { Text("Skip") }
                     TextButton(enabled = !process.busy, onClick = { edit(note.id) }) { Text("Edit") }
@@ -211,28 +258,54 @@ private fun Browser(library: Library, status: Status, edit: (String) -> Unit, se
                     Button(enabled = !process.busy, onClick = {
                         process {
                             library.process(note.id, false)
-                            notes = rows.filter { it.id != note.id }
+                            retry++
                         }
-                    }) { Text("Keep memo") }
+                    }) { Text(if (note.kind == "memo") "Keep memo" else "Process") }
                 }
             }
         }
     } else if (rows.isEmpty()) {
-        Empty(if (query.isBlank()) "No memos yet" else "No matches",
-            if (query.isBlank()) "Capture an idea to get started." else "Try another phrase or space.")
+        when {
+            query.isNotBlank() -> Empty("No matches", "Try another phrase or space.")
+            view == "plan" -> Empty("Nothing to plan", "Projects without a next action and notes you set aside appear here.")
+            view == "execute" -> Empty("Nothing actionable", "Check Plan for projects that need a next action.")
+            view == "review" -> Empty("Nothing to review", "Check another space or create a task.")
+            effectiveView == "trash" -> Empty("Trash is empty", "Notes you trash can be restored here.")
+            else -> Empty("No notes here", "Capture an idea or try another filter.")
+        }
     } else {
         LazyColumn(Modifier.fillMaxSize()) {
-            items(rows, key = { it.id }) { note ->
-                Column(Modifier.fillMaxWidth().clickable { edit(note.id) }.padding(horizontal = 20.dp, vertical = 14.dp)) {
-                    Label(status.spaceName(note.space) + if (note.inbox) "   /   Inbox" else "")
-                    Text(note.title.ifBlank { "Untitled" }, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    val preview = note.body.substringAfter('\n', "").trim()
-                    if (preview.isNotBlank()) Text(preview, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodyMedium)
-                    Label(timestamp(note.modified), Modifier.padding(top = 4.dp))
+            itemsIndexed(rows, key = { _, note -> note.id }) { index, note ->
+                val section = note.section
+                if (section != null && rows.getOrNull(index - 1)?.section != section) {
+                    Text(section.caption(), Modifier.fillMaxWidth().padding(start = 18.dp, top = 20.dp, bottom = 6.dp),
+                        color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleMedium)
                 }
-                HorizontalDivider(Modifier.padding(horizontal = 20.dp))
+                Row(Modifier.fillMaxWidth().clickable { edit(note.id) }.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    if (note.work && !note.trashed) Checkbox(
+                        checked = note.completed, enabled = !process.busy,
+                        onCheckedChange = { process { library.update(note.id, "completed" to it); retry++ } },
+                    )
+                    Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
+                        Label(note.kind.caption() + "  ·  " + status.spaceName(note.space))
+                        Text(note.displayTitle, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        val details = note.summary(blockers[note.blocker])
+                        if (details.isNotEmpty()) Text(details, style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary)
+                        if (view == "all") {
+                            val preview = note.body.substringAfter('\n', "").trim()
+                            if (preview.isNotBlank()) Text(preview, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodyMedium)
+                            Label(timestamp(note.modified), Modifier.padding(top = 4.dp))
+                        }
+                    }
+                    if (note.trashed) TextButton(enabled = !process.busy, onClick = {
+                        process { library.update(note.id, "trashed" to false); retry++ }
+                    }) { Text("Restore") }
+                }
+                HorizontalDivider(Modifier.padding(horizontal = 18.dp))
             }
         }
     }

@@ -15,6 +15,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import java.io.File
+import java.time.LocalDate
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -31,10 +32,16 @@ data class Status(
 ) {
     fun spaceName(id: String) = spaces.find { it.id == id }?.name ?: id.take(8)
 }
-data class Memo(
+data class Note(
     val id: String, val space: String, val body: String, val title: String,
     val inbox: Boolean, val modified: Long, val version: String,
+    val kind: String, val status: String, val scheduled: String?, val due: String?,
+    val project: String?, val blocker: String?, val waiting: String?,
+    val completed: Boolean, val planning: Boolean, val archived: Boolean, val trashed: Boolean,
+    val links: List<String>, val section: String?, val completedOn: String?,
 ) {
+    val work get() = kind == "task" || kind == "project"
+    val displayTitle get() = title.ifBlank { "Untitled" }
     val uri get() = "commonplace:note/$id"
 }
 
@@ -43,9 +50,17 @@ private fun <T> JSONObject.objects(field: String, read: (JSONObject) -> T): List
     return List(items.length()) { read(items.getJSONObject(it)) }
 }
 
-private fun JSONObject.note() = Memo(
+private fun JSONObject.text(key: String) =
+    if (isNull(key)) null else getString(key).takeIf { it.isNotBlank() }
+
+private fun JSONObject.note() = Note(
     getString("id"), getString("space"), getString("body"), getString("title"),
     getBoolean("inbox"), getLong("modified"), getString("version"),
+    text("kind") ?: "memo", text("status") ?: "active", text("scheduled-on"), text("due-on"),
+    text("project"), text("blocked-by"), text("waiting-for"),
+    optBoolean("completed"), optBoolean("planning"), optBoolean("archived"), optBoolean("trashed"),
+    optJSONArray("links")?.let { values -> List(values.length()) { values.getString(it) } }.orEmpty(),
+    text("section"), text("completed-on"),
 )
 
 // Opening the database and all bridge calls run off the Android main thread.
@@ -71,12 +86,32 @@ class Library(directory: File) : AutoCloseable {
             },
         )
     }
-    suspend fun list(inbox: Boolean, space: String?, text: String) =
-        call("list", "space" to space, "inbox" to true.takeIf { inbox },
-            "query" to text.trim().ifEmpty { null }).objects("notes") { it.note() }
+    suspend fun list(
+        view: String = "all", space: String? = null, text: String = "",
+        kind: String? = null, project: String? = null, backlinks: String? = null,
+    ) = call("list", "today" to LocalDate.now().toString(), "view" to view, "space" to space, "query" to text.trim().ifEmpty { null },
+        "kind" to kind, "project" to project, "backlinks" to backlinks).objects("notes") { it.note() }
+
+    suspend fun create(kind: String, body: String, project: String? = null) =
+        call("create", "today" to LocalDate.now().toString(), "kind" to kind, "body" to body, "project" to project).note()
+    suspend fun convert(id: String, kind: String) =
+        call("convert", "id" to id, "kind" to kind).note()
+    suspend fun move(id: String, space: String) =
+        call("move", "id" to id, "space" to space).note()
+    suspend fun copy(id: String) = call("copy", "id" to id).note()
+    suspend fun reorder(id: String, direction: String) =
+        call("reorder", "id" to id, "direction" to direction).note()
+
+    // Omitted fields keep their values. Explicit nulls clear dates and typed links.
+    suspend fun update(id: String, vararg changes: Pair<String, Any?>) =
+        call("update", "id" to id, "today" to LocalDate.now().toString(),
+            *changes.map { (field, value) -> field to (value ?: JSONObject.NULL) }.toTypedArray()).note()
 
     suspend fun capture(body: String) = call("capture", "body" to body).note()
     suspend fun get(id: String) = call("get", "id" to id).note()
+    suspend fun resolve(ids: List<String>) = ids.distinct().mapNotNull {
+        try { get(it) } catch (_: IllegalStateException) { null }
+    }.associateBy { it.id }
     suspend fun edit(id: String, body: String, version: String) =
         call("edit", "id" to id, "body" to body, "expected" to version).note()
     suspend fun process(id: String, inbox: Boolean) =

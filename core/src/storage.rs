@@ -1,5 +1,8 @@
 //! A private directory per device. Full Loro snapshots plus immutable update
 //! segments are authoritative. The in-memory FTS index can always be discarded.
+mod groups;
+mod views;
+mod workflow;
 use super::{Result, field};
 use iroh::SecretKey;
 use loro::{Container, ExportMode, LoroDoc, LoroMap, LoroValue, ValueOrContainer, VersionVector};
@@ -54,7 +57,10 @@ fn save(path: &Path, data: &[u8]) -> Result<()> {
 fn title(s: &str) -> String {
     let line = s.lines().next().unwrap_or_default();
     let mut text = String::new();
-    for part in Parser::new_ext(line, Options::ENABLE_STRIKETHROUGH) {
+    for part in Parser::new_ext(
+        line,
+        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_WIKILINKS,
+    ) {
         match part {
             Event::Text(t) | Event::Code(t) | Event::InlineHtml(t) | Event::Html(t) => {
                 text.push_str(&t)
@@ -129,13 +135,32 @@ fn version(body: &str) -> String {
 }
 fn read_note(map: &LoroMap, space: &str, id: &str) -> Value {
     let body = string(map, "body").unwrap_or_default();
-    let inbox = matches!(
-        map.get("inbox"),
-        Some(ValueOrContainer::Value(LoroValue::Bool(true)))
-    );
-    json!({"id":id,"space":space,"body":body,"title":title(&body),"inbox":inbox,
+    let mut note = json!({"id":id,"space":space,"body":body,"title":title(&body),
+        "links":views::links(&body),
         "kind":string(map,"kind").unwrap_or_else(||"memo".into()),
-        "version":version(&body),"created":integer(map,"created"),"modified":integer(map,"modified")})
+        "status":string(map,"status").unwrap_or_else(||"active".into()),
+        "version":version(&body),"created":integer(map,"created"),"modified":integer(map,"modified")});
+    for key in ["inbox", "completed", "planning", "archived", "trashed"] {
+        note[key] = matches!(
+            map.get(key),
+            Some(ValueOrContainer::Value(LoroValue::Bool(true)))
+        )
+        .into();
+    }
+    for key in [
+        "project",
+        "scheduled-on",
+        "due-on",
+        "blocked-by",
+        "waiting-for",
+        "completed-on",
+        "position",
+    ] {
+        if let Some(ValueOrContainer::Value(value)) = map.get(key) {
+            note[key] = value.into();
+        }
+    }
+    note
 }
 
 impl Space {
@@ -254,64 +279,68 @@ impl Space {
         Ok(true)
     }
 
-    fn write(&mut self, op: &str, id: &str, req: &Value) -> Result<()> {
+    // A related group is committed as one durable segment. If a mutation fails,
+    // restore the last persisted state before any sync or another caller sees it.
+    fn change(
+        &mut self,
+        reindex: &[String],
+        apply: impl FnOnce(&LoroDoc) -> Result<()>,
+    ) -> Result<()> {
         let before = self.doc.oplog_vv();
-        let is_new = op == "capture";
-        let body = if op == "process" {
-            None
-        } else {
-            let body = field(req, "body")?;
-            if body.len() > 4 * 1024 * 1024 {
-                return Err("Memo exceeds 4 MiB".into());
+        let result = (|| -> Result<()> {
+            apply(&self.doc)?;
+            self.doc.commit();
+            if self.doc.oplog_vv() != before {
+                let bytes = self.doc.export(ExportMode::updates(&before))?;
+                self.persist(&bytes)?;
+                self.maybe_compact();
             }
-            if is_new && body.trim().is_empty() {
-                return Err("Enter some text to capture".into());
+            for key in reindex {
+                self.index
+                    .execute("DELETE FROM search WHERE id=?1", [key])?;
+                self.index_note(key)?;
             }
-            Some(body)
-        };
-        let map = if is_new {
-            let map = self
-                .doc
-                .get_map("notes")
-                .insert_container(id, LoroMap::new())?;
-            map.insert("created", now())?;
-            map.insert("kind", "memo")?;
-            map.insert("inbox", true)?;
-            map
-        } else {
-            map_for(&self.doc, id).ok_or("Note not found")?
-        };
-        if let Some(body) = body {
+            Ok(())
+        })();
+        if result.is_err() {
+            *self = Self::open(self.path.clone())?;
+        }
+        result
+    }
+
+    fn write(&mut self, op: &str, id: &str, req: &Value) -> Result<()> {
+        let map = map_for(&self.doc, id);
+        if op == "process" {
+            let map = map.ok_or("Note not found")?;
+            let inbox = req["inbox"].as_bool().ok_or("Expected inbox boolean")?;
+            return self.change(&[], |_| Ok(map.insert("inbox", inbox)?));
+        }
+        let body = workflow::validate_body(req, op == "capture")?;
+        if let Some(map) = map {
             let old = string(&map, "body").unwrap_or_default();
             if let Some(expected) = req.get("expected")
                 && expected != &version(&old)
             {
-                return Err("This memo changed. Reload before saving.".into());
+                return Err("This note changed. Reload before saving.".into());
             }
             if body == old {
                 return Ok(());
             }
+        } else if op != "capture" {
+            return Err("Note not found".into());
+        }
+        self.change(&[id.to_owned()], |doc| {
+            let map = if op == "capture" {
+                let map = workflow::create_note(doc, id, "memo", body)?;
+                map.insert("inbox", true)?;
+                return Ok(());
+            } else {
+                map_for(doc, id).ok_or("Note not found")?
+            };
             map.insert("body", body)?;
             map.insert("modified", now())?;
-        } else {
-            map.insert(
-                "inbox",
-                req["inbox"].as_bool().ok_or("Expected inbox boolean")?,
-            )?;
-        }
-        self.doc.commit();
-        let bytes = self.doc.export(ExportMode::updates(&before))?;
-        if let Err(e) = self.persist(&bytes) {
-            // No failed write should escape to peers or survive in the UI.
-            *self = Self::open(self.path.clone())?;
-            return Err(e);
-        }
-        self.maybe_compact();
-        if body.is_some() {
-            self.index.execute("DELETE FROM search WHERE id=?1", [id])?;
-            self.index_note(id)?;
-        }
-        Ok(())
+            Ok(())
+        })
     }
     fn matching_ids(&self, query: &str) -> Result<Vec<String>> {
         if query.trim().is_empty() {
@@ -395,7 +424,7 @@ impl Store {
         for space in config.spaces.keys() {
             spaces.insert(space.clone(), Self::open_space(root, space)?);
         }
-        Ok(Self {
+        let mut store = Self {
             root: root.to_owned(),
             key,
             config,
@@ -405,7 +434,9 @@ impl Store {
             addresses: Vec::new(),
             invites: BTreeMap::new(),
             _lock: lock,
-        })
+        };
+        store.resume_move()?;
+        Ok(store)
     }
     pub fn configure(&mut self, config: Config) -> Result<()> {
         save(
@@ -493,39 +524,12 @@ impl Store {
             .collect();
         json!({"default":self.config.default,"device":self.key.public().to_string(),"spaces":spaces,"network":self.network,"generation":self.generation})
     }
-    pub fn list(&self, req: &Value) -> Result<Value> {
-        let mut result = vec![];
-        let scope = req["space"].as_str();
-        if scope.is_some_and(|s| !self.spaces.contains_key(s)) {
-            return Err("Unknown space".into());
-        }
-        for (space, s) in &self.spaces {
-            if scope.is_some_and(|v| v != space) {
-                continue;
-            }
-            for id in s.matching_ids(req["query"].as_str().unwrap_or(""))? {
-                let Some(map) = map_for(&s.doc, &id) else {
-                    continue;
-                };
-                let note = read_note(&map, space, &id);
-                if req["inbox"].is_boolean() && req["inbox"] != note["inbox"] {
-                    continue;
-                }
-                result.push(note);
-            }
-        }
-        result.sort_by(|a, b| {
-            b["modified"]
-                .as_i64()
-                .cmp(&a["modified"].as_i64())
-                .then_with(|| b["id"].as_str().cmp(&a["id"].as_str()))
-        });
-        Ok(json!({"notes":result}))
-    }
     fn find(&self, id: &str) -> Result<(&str, LoroMap)> {
+        // A peer can receive the destination before source cleanup.
         self.spaces
             .iter()
-            .find_map(|(key, s)| map_for(&s.doc, id).map(|m| (key.as_str(), m)))
+            .filter_map(|(key, s)| map_for(&s.doc, id).map(|m| (key.as_str(), m)))
+            .max_by_key(|(_, m)| integer(m, "move-depth"))
             .ok_or_else(|| "Note not found".into())
     }
     pub fn note(&self, id: &str) -> Result<Value> {
@@ -533,19 +537,31 @@ impl Store {
         Ok(read_note(&map, space, id))
     }
     pub fn write(&mut self, op: &str, req: &Value) -> Result<Value> {
-        let (space, id) = if op == "capture" {
-            if req.get("expected").is_some() {
-                return Err("Capture cannot have an expected revision".into());
+        self.resume_move()?;
+        let id = match op {
+            "capture" => {
+                if req.get("expected").is_some() {
+                    return Err("Capture cannot have an expected revision".into());
+                }
+                let key = id();
+                self.spaces
+                    .get_mut(&self.config.default)
+                    .ok_or("Unknown space")?
+                    .write(op, &key, req)?;
+                key
             }
-            (self.config.default.clone(), id())
-        } else {
-            let id = field(req, "id")?;
-            (self.find(id)?.0.to_owned(), id.to_owned())
+            "edit" | "process" => {
+                let key = field(req, "id")?;
+                let space = self.find(key)?.0.to_owned();
+                self.spaces.get_mut(&space).unwrap().write(op, key, req)?;
+                key.to_owned()
+            }
+            "move" => self.move_group(field(req, "id")?, field(req, "space")?)?,
+            "copy" => self.copy_group(field(req, "id")?)?,
+            "reorder" => self.reorder(field(req, "id")?, field(req, "direction")?)?,
+            "create" | "convert" | "update" => self.mutate(op, req)?,
+            _ => return Err("Unknown write operation".into()),
         };
-        self.spaces
-            .get_mut(&space)
-            .ok_or("Unknown space")?
-            .write(op, &id, req)?;
         self.generation += 1;
         self.note(&id)
     }

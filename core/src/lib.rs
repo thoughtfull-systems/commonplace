@@ -52,7 +52,8 @@ impl Core {
             "default" => db.set_default(field(req, "space")?),
             "list" => db.list(req),
             "get" => db.note(field(req, "id")?),
-            "capture" | "edit" | "process" => {
+            "capture" | "edit" | "process" | "create" | "convert" | "update" | "move" | "copy"
+            | "reorder" => {
                 let note = db.write(op, req)?;
                 self.network.wake();
                 Ok(note)

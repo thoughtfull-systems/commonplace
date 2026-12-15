@@ -25,19 +25,19 @@ class LibraryTest {
             assertEquals(work, memo.space)
             assertEquals("Work log", memo.title)
             assertTrue(memo.inbox)
-            assertTrue(app.list(true, personal, "").isEmpty())
-            assertEquals(memo, app.list(true, work, "").single())
+            assertTrue(app.list("inbox", personal, "").isEmpty())
+            assertEquals(memo, app.list("inbox", work, "").single())
             val edited = app.edit(memo.id, "# Work log\n\nDraft 🚲", memo.version)
             assertEquals(edited, app.get(memo.id))
-            assertEquals(edited, app.list(false, null, "Draft").single())
+            assertEquals(edited, app.list(text = "Draft").single())
             val stale = runCatching { app.edit(memo.id, "stale", memo.version) }
             assertTrue(stale.isFailure)
             assertEquals(edited, app.get(memo.id))
             app.process(memo.id, false)
-            assertTrue(app.list(true, null, "").isEmpty())
+            assertTrue(app.list("inbox", null, "").isEmpty())
             assertFalse(app.get(memo.id).inbox)
             app.process(memo.id, true)
-            assertEquals(memo.uri, app.list(true, null, "").single().uri)
+            assertEquals(memo.uri, app.list("inbox", null, "").single().uri)
         }
     }
 }

@@ -1,8 +1,8 @@
 use super::{Result, request};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::io::{self, Read};
 
-const HELP: &str = r#"Commonplace   ·   Offline memo capture
+const HELP: &str = r#"Commonplace   ·   Offline notes, tasks and projects
 
   commonplace                         Open Inbox
   commonplace capture                 Open Quick Capture
@@ -11,10 +11,41 @@ const HELP: &str = r#"Commonplace   ·   Offline memo capture
   commonplace list [QUERY]            List all notes
   commonplace search QUERY            Find notes by word prefix
   commonplace show ID                 Print raw Markdown
-  commonplace edit ID TEXT|-          Replace Markdown, optionally --expected HASH
-  commonplace process ID              Keep the memo and clear its Inbox flag
-  commonplace requeue ID              Return a memo to Inbox
-  commonplace open [ID]               Open a memo or the main window
+  commonplace edit ID [--expected HASH] TEXT|-   Replace Markdown
+  commonplace print ID                Print Markdown with a task's project brief
+  commonplace process ID              Clear the Inbox flag
+  commonplace requeue ID              Return a note to Inbox
+  commonplace open [ID]               Open a note or the main window
+
+  commonplace create KIND TEXT|-      Create a memo, task or project outside Inbox
+  commonplace convert ID KIND         Memo to task or project, or task to project
+  commonplace update ID OPTIONS       Change one or more fields
+  commonplace wait ID REASON          Wait for something external
+  commonplace wait ID --blocked-by ID Wait for a prerequisite task
+  commonplace unwait ID               Clear either type of wait
+  commonplace complete|reopen ID      Set or clear completion
+  commonplace reorder ID up|down      Move a task within its project
+  commonplace queue|unqueue ID        Add to or remove from the planning queue
+  commonplace execute [QUERY]         Show actionable work
+  commonplace plan [QUERY]            Show the queue and projects needing actions
+  commonplace review [QUERY]          Show GTD review sections
+
+  commonplace link FROM TO            Append a Markdown link to FROM
+  commonplace links ID                List outgoing links as note URIs
+  commonplace backlinks ID [QUERY]    List notes that link here
+  commonplace move ID SPACE           Move to another space, retaining identity
+  commonplace copy ID                 Make an independent template copy
+  commonplace archive|unarchive ID    Put away or reactivate
+  commonplace trash|restore ID        Move to Trash or restore
+
+  Create, convert and update options
+    --project ID    --status active|someday|maybe    --waiting-for TEXT
+    --blocked-by ID    --scheduled-on YYYY-MM-DD    --due-on YYYY-MM-DD
+    Use - to clear an optional field. Use -- before literal text starting with --.
+
+  List filters
+    --space ID    --kind memo|task|project    --project ID    --backlinks ID
+    --today YYYY-MM-DD    --view all|inbox|execute|plan|review|trash
 
   commonplace spaces                  List local spaces and mark the default
   commonplace create-space NAME       Create a space
@@ -27,7 +58,7 @@ const HELP: &str = r#"Commonplace   ·   Offline memo capture
   commonplace serve                   Run headless in the foreground
   commonplace stop                    End the local instance
 
-Use --json before a command for scripting. List commands accept --space ID.
+Use --json before a command for scripting. Note changes print a note URI.
 An ID can be a commonplace:note/ URI. Set COMMONPLACE_HOME to isolate an instance."#;
 
 fn input(args: &[String]) -> Result<String> {
@@ -39,19 +70,157 @@ fn input(args: &[String]) -> Result<String> {
         Ok(args.join(" "))
     }
 }
-fn flag(args: &mut Vec<String>, name: &str) -> Result<Option<String>> {
-    if let Some(i) = args.iter().position(|s| s == name) {
-        if i + 1 >= args.len() {
-            return Err(format!("{name} requires a value").into());
-        }
-        args.remove(i);
-        Ok(Some(args.remove(i)))
-    } else {
-        Ok(None)
-    }
-}
+
 fn note(id: &str) -> &str {
     id.strip_prefix("commonplace:note/").unwrap_or(id)
+}
+
+// Interpret flags only on commands that take them. Markdown passed to capture
+// or edit stays literal. With create and list, -- ends option processing.
+fn options(req: &mut Value, args: &[String]) -> Result<Vec<String>> {
+    let listing = req["op"] == "list";
+    let mut text = Vec::new();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            text.extend(args.cloned());
+            break;
+        }
+        let Some(key) = arg.strip_prefix("--") else {
+            text.push(arg.clone());
+            continue;
+        };
+        match key {
+            "project" => {}
+            "view" | "kind" | "today" | "space" | "backlinks" if listing => {}
+            "scheduled-on" | "due-on" | "status" | "waiting-for" | "blocked-by" if !listing => {}
+            _ => return Err(format!("Unknown option: {arg}").into()),
+        }
+        if req.get(key).is_some() {
+            return Err(format!("Already specified: {arg}").into());
+        }
+        let value = args
+            .next()
+            .filter(|v| !v.starts_with("--") && !v.is_empty())
+            .ok_or_else(|| format!("{arg} requires a value"))?;
+        req[key] = match (key, value.as_str()) {
+            ("status", "active" | "someday" | "maybe") => json!(value),
+            ("status", _) => return Err("Expected active, someday or maybe".into()),
+            ("kind", "memo" | "task" | "project") => json!(value),
+            ("kind", _) => return Err("Expected memo, task or project".into()),
+            ("view", "all" | "inbox" | "execute" | "plan" | "review" | "trash") => json!(value),
+            ("view", _) => return Err("Unknown view. See commonplace --help.".into()),
+            (_, "-") if !listing => Value::Null,
+            ("project" | "blocked-by" | "backlinks", _) => json!(note(value)),
+            _ => json!(value),
+        };
+    }
+    if !req["waiting-for"].is_null() && !req["blocked-by"].is_null() {
+        return Err("Choose either --waiting-for or --blocked-by".into());
+    }
+    Ok(text)
+}
+
+fn change(cmd: &str, args: &[String]) -> Result<Value> {
+    let mut req = json!({"op":cmd});
+    let mut fields = args.iter();
+    if cmd != "create" {
+        req["id"] = json!(note(fields.next().ok_or("Provide a note ID")?));
+    }
+    if cmd != "update" {
+        let kind = fields.next().ok_or("Provide a note kind")?.as_str();
+        if !(matches!(kind, "task" | "project") || cmd == "create" && kind == "memo") {
+            return Err("Invalid note kind. See commonplace --help.".into());
+        }
+        req["kind"] = json!(kind);
+    } else if fields.as_slice().is_empty() || fields.as_slice() == ["--"] {
+        return Err("Provide at least one field to update".into());
+    }
+    let text = options(&mut req, fields.as_slice())?;
+    if cmd == "create" {
+        if text.is_empty() {
+            return Err("Provide Markdown text or - to read stdin".into());
+        }
+        req["body"] = json!(input(&text)?);
+    } else if !text.is_empty() {
+        return Err("Unexpected text. Use edit ID TEXT to change Markdown.".into());
+    }
+    Ok(req)
+}
+
+fn listing(cmd: &str, args: &[String]) -> Result<Value> {
+    let mut req = json!({"op":"list"});
+    let mut fields = args.iter();
+    match cmd {
+        "inbox" | "execute" | "plan" | "review" => req["view"] = json!(cmd),
+        "backlinks" => {
+            req["backlinks"] = json!(note(fields.next().ok_or("Provide a note ID")?));
+        }
+        _ => {}
+    }
+    let query = options(&mut req, fields.as_slice())?;
+    req["query"] = json!(query.join(" "));
+    Ok(req)
+}
+
+fn append_link(from: &str, to: &str) -> Result<Value> {
+    let source = request(json!({"op":"get","id":from}))?;
+    if source["links"]
+        .as_array()
+        .is_some_and(|ids| ids.iter().any(|id| id == to))
+    {
+        return Ok(source);
+    }
+    request(json!({"op":"get","id":to}))?;
+    let body = source["body"].as_str().ok_or("Missing Markdown")?;
+    let gap = if body.ends_with('\n') { "\n" } else { "\n\n" };
+    request(json!({"op":"edit","id":from,"expected":source["version"],
+        "body":format!("{body}{gap}[[{to}]]")}))
+}
+
+fn print_list(reply: &Value, detailed: bool) -> Result<()> {
+    let mut section = None;
+    for item in reply["notes"]
+        .as_array()
+        .ok_or("Expected a list of notes")?
+    {
+        if let Some(name) = item["section"].as_str()
+            && section != Some(name)
+        {
+            if section.is_some() {
+                println!();
+            }
+            println!("{name}");
+            section = Some(name);
+        }
+        print!(
+            "{}\t{}",
+            item["id"].as_str().ok_or("Missing ID")?,
+            item["title"].as_str().ok_or("Missing title")?
+        );
+        if detailed {
+            if let Some(kind) = item["kind"].as_str() {
+                print!("\t{kind}");
+            }
+            if item["completed"] == true {
+                print!("\tcompleted");
+            } else if let Some(status @ ("someday" | "maybe")) = item["status"].as_str() {
+                print!("\t{status}");
+            }
+            for (key, label) in [
+                ("scheduled-on", "scheduled"),
+                ("due-on", "due"),
+                ("waiting-for", "waiting for"),
+                ("blocked-by", "prerequisite"),
+            ] {
+                if let Some(value) = item[key].as_str() {
+                    print!("\t{label} {value}");
+                }
+            }
+        }
+        println!();
+    }
+    Ok(())
 }
 
 pub fn run(mut args: Vec<String>) -> Result<()> {
@@ -64,7 +233,10 @@ pub fn run(mut args: Vec<String>) -> Result<()> {
     } else {
         args.remove(0)
     };
-    if args.last().is_some_and(|s| s == "--json") && !matches!(cmd.as_str(), "capture" | "edit") {
+    if args.last().is_some_and(|s| s == "--json")
+        && !matches!(cmd.as_str(), "capture" | "edit" | "create")
+        && !args.iter().any(|arg| arg == "--")
+    {
         machine = true;
         args.pop();
     }
@@ -86,30 +258,58 @@ pub fn run(mut args: Vec<String>) -> Result<()> {
         uri if uri.starts_with("commonplace:note/") => json!({"op":"ui","action":uri}),
         "capture" if args.is_empty() => json!({"op":"ui","action":"capture"}),
         "capture" => json!({"op":"capture","body":input(&args)?}),
-        "list" | "inbox" | "search" => {
-            let space = flag(&mut args, "--space")?;
-            let mut req = json!({"op":"list","query":args.join(" "),"space":space});
-            if cmd == "inbox" {
-                req["inbox"] = true.into();
+        "list" | "inbox" | "search" | "execute" | "plan" | "review" | "backlinks" => {
+            listing(&cmd, &args)?
+        }
+        "create" | "convert" | "update" => change(&cmd, &args)?,
+        "move" if args.len() == 2 => json!({"op":"move","id":note(&first),"space":args[1]}),
+        "copy" if args.len() == 1 => json!({"op":"copy","id":note(&first)}),
+        "reorder" if args.len() == 2 && matches!(args[1].as_str(), "up" | "down") => {
+            json!({"op":"reorder","id":note(&first),"direction":args[1]})
+        }
+        "link" if args.len() == 2 => {
+            let reply = append_link(note(&first), note(&args[1]))?;
+            return print_change(&reply, machine);
+        }
+        "wait" if args.len() >= 2 => {
+            let mut req = json!({"op":"update","id":note(&first)});
+            if args[1] == "--blocked-by" {
+                if args.len() != 3 {
+                    return Err("Use wait ID --blocked-by TASK".into());
+                }
+                req["blocked-by"] = json!(note(&args[2]));
+            } else {
+                req["waiting-for"] = json!(args[1..].join(" "));
             }
             req
         }
-        "get" | "show" | "print" if args.len() == 1 => json!({"op":"get","id":note(&first)}),
-        "edit" if args.len() >= 2 => {
-            args.remove(0);
-            let expected = if args.first().is_some_and(|s| s == "--expected") {
-                flag(&mut args, "--expected")?
-            } else {
-                None
+        "unwait" if args.len() == 1 => {
+            json!({"op":"update","id":note(&first),"waiting-for":null,"blocked-by":null})
+        }
+        "complete" | "reopen" | "queue" | "unqueue" | "archive" | "unarchive" | "trash"
+        | "restore"
+            if args.len() == 1 =>
+        {
+            let (field, enabled) = match cmd.as_str() {
+                "complete" | "reopen" => ("completed", cmd == "complete"),
+                "queue" | "unqueue" => ("planning", cmd == "queue"),
+                "archive" | "unarchive" => ("archived", cmd == "archive"),
+                _ => ("trashed", cmd == "trash"),
             };
-            if args.is_empty() {
-                return Err("Provide text or - to read stdin".into());
+            json!({"op":"update","id":note(&first), (field):enabled})
+        }
+        "get" | "show" | "print" | "links" if args.len() == 1 => {
+            json!({"op":"get","id":note(&first)})
+        }
+        "edit" if args.len() >= 2 => {
+            if args[1] == "--expected" {
+                if args.len() < 4 {
+                    return Err("Use edit ID --expected HASH TEXT|-".into());
+                }
+                json!({"op":"edit","id":note(&first),"expected":args[2],"body":input(&args[3..])?})
+            } else {
+                json!({"op":"edit","id":note(&first),"body":input(&args[1..])?})
             }
-            let mut req = json!({"op":"edit","id":note(&first),"body":input(&args)?});
-            if let Some(hash) = expected {
-                req["expected"] = hash.into();
-            }
-            req
         }
         "process" | "requeue" if args.len() == 1 => {
             json!({"op":"process","id":note(&first),"inbox":cmd=="requeue"})
@@ -147,25 +347,41 @@ pub fn run(mut args: Vec<String>) -> Result<()> {
         _ => return Err("Unknown command or missing argument. See commonplace --help.".into()),
     };
     let op = req["op"].as_str().unwrap().to_string();
-    let reply = request(req)?;
+    let detailed = req["project"].is_string()
+        || matches!(req["view"].as_str(), Some("execute" | "plan" | "review"));
+    let mut reply = request(req)?;
+    if cmd == "print"
+        && let Some(project) = reply["project"].as_str()
+    {
+        reply["project-brief"] = request(json!({"op":"get","id":project}))?;
+    }
+    if cmd == "links" {
+        reply = json!({"links":reply["links"]});
+    }
     if machine {
         println!("{reply}");
         return Ok(());
     }
     match op.as_str() {
-        "capture" | "edit" | "process" => {
-            println!("commonplace:note/{}", reply["id"].as_str().unwrap())
+        "capture" | "edit" | "process" | "create" | "convert" | "update" | "move" | "copy"
+        | "reorder" => {
+            print_change(&reply, false)?;
         }
-        "get" => print!("{}", reply["body"].as_str().unwrap()),
-        "list" => {
-            for item in reply["notes"].as_array().unwrap() {
+        "get" if cmd == "links" => {
+            for target in reply["links"].as_array().ok_or("Missing links")? {
                 println!(
-                    "{}\t{}",
-                    item["id"].as_str().unwrap(),
-                    item["title"].as_str().unwrap()
+                    "commonplace:note/{}",
+                    target.as_str().ok_or("Missing target")?
                 );
             }
         }
+        "get" => {
+            if let Some(brief) = reply["project-brief"]["body"].as_str() {
+                println!("## Project\n\n{brief}\n\n## Task\n");
+            }
+            print!("{}", reply["body"].as_str().ok_or("Missing Markdown")?);
+        }
+        "list" => print_list(&reply, detailed)?,
         "create_space" | "join" => println!("{}", reply["id"].as_str().unwrap()),
         "status" if cmd == "spaces" => {
             for sp in reply["spaces"].as_array().unwrap() {
@@ -199,6 +415,18 @@ pub fn run(mut args: Vec<String>) -> Result<()> {
             }
         }
         _ => {}
+    }
+    Ok(())
+}
+
+fn print_change(reply: &Value, machine: bool) -> Result<()> {
+    if machine {
+        println!("{reply}");
+    } else {
+        println!(
+            "commonplace:note/{}",
+            reply["id"].as_str().ok_or("Missing ID")?
+        );
     }
     Ok(())
 }

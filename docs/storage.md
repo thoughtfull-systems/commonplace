@@ -39,3 +39,11 @@ The [integration test](../tests/roundtrip.py) exercises the stopped-service back
 The joiner first connects to an address in the invitation. If the connection stalls, it publishes a temporary mDNS request keyed by the invitation secret and bound to its endpoint ID, address and nonce. The inviter checks this against unexpired local invitations before connecting back. The joining device checks the authenticated endpoint ID against the original invitation. The usual encrypted exchange still validates and consumes the ticket exactly once. No public relay or firewall change is required when local discovery works and the joiner accepts the return connection.
 
 Run the multicast regression with `cargo test --locked -p commonplace-core pair_when_inviter -- --ignored`. The test discards incoming connections at the inviter and checks that a memo reaches the joining device.
+
+## Moving between spaces
+
+A move writes a device-local `pending-move.json` file containing an operation ID, both space IDs and the complete list of note IDs. The destination receives the current fields in a single update. The source then records removals in a separate update. Only after both commits does the device clear the marker. Keep this file with the rest of a backup if present.
+
+Startup and subsequent writes resume a pending move. A destination note marked with the same operation ID is already copied, so a retry preserves changes made there. A peer might temporarily see both versions when the destination syncs first. The version with the greater move count takes precedence. Earlier revision history remains in the original space. A device that has only the source space stops resolving the link once it receives the removal.
+
+Archiving and sending a project to Trash mark the tasks affected by that action. Restoring or unarchiving the project leaves individually trashed or archived tasks alone. These operations preserve completion, dates and GTD lists.
