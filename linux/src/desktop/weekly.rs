@@ -76,32 +76,6 @@ impl Routines {
             .css_classes(["suggested-action"])
             .build();
         actions.append(&prompt);
-        let shortcuts = gtk::Box::new(Horizontal, 6);
-        let menu = gio::Menu::new();
-        for (title, action) in [
-            ("New recurring task…", "win.series"),
-            ("Recurring series", "win.show-series"),
-            ("New journal…", "win.journal"),
-            ("Journals", "win.journals"),
-            ("Entry timeline", "win.timeline"),
-            ("Journal prompts", "win.prompts"),
-        ] {
-            menu.append(Some(title), Some(action));
-        }
-        let routines = gtk::MenuButton::builder()
-            .label("Routines")
-            .menu_model(&menu)
-            .hexpand(true)
-            .build();
-        let spaced = gtk::Button::builder()
-            .label("Spaced review")
-            .action_name("win.spaced")
-            .tooltip_text("Start a writing or learning session (Ctrl+R)")
-            .hexpand(true)
-            .build();
-        shortcuts.append(&routines);
-        shortcuts.append(&spaced);
-        actions.append(&shortcuts);
         Self {
             actions,
             prompt,
@@ -156,28 +130,6 @@ impl Routines {
 }
 
 pub(super) fn connect(ui: &Rc<Workspace>) {
-    for (name, kind) in [("journals", 5), ("timeline", 6), ("show-series", 4)] {
-        action(
-            &ui.window,
-            name,
-            &[],
-            glib::clone!(
-                #[weak]
-                ui,
-                move || {
-                    if !ui.save() {
-                        return;
-                    }
-                    ui.loading.set(true);
-                    ui.layout.search.set_text("");
-                    ui.layout.kind.set_selected(kind);
-                    ui.layout.set_view("all");
-                    ui.loading.set(false);
-                    ui.filter_changed();
-                }
-            ),
-        );
-    }
     for name in [
         "series",
         "project-series",
@@ -212,7 +164,9 @@ pub(super) fn connect(ui: &Rc<Workspace>) {
         ui,
         move |_, _| {
             ui.open(None);
-            prompts(&ui);
+            if ui.inbox.borrow().is_none() {
+                prompts(&ui);
+            }
         }
     ));
     ui.window.application().unwrap().add_action(&show);
@@ -484,7 +438,7 @@ pub(super) fn series(ui: &Rc<Workspace>, initial: Option<Value>) {
     );
 }
 
-fn finish(ui: &Rc<Workspace>, note: &Value, skip: bool) {
+pub(super) fn finish(ui: &Rc<Workspace>, note: &Value, skip: bool) {
     let body = gtk::Box::new(Vertical, 12);
     let comment = field(&group(&body), "Comment (optional)", "");
     let id = note["id"].clone();

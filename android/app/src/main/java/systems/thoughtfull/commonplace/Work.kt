@@ -13,6 +13,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.time.LocalDate
@@ -45,12 +47,18 @@ fun Note.summary(blocking: Note? = null): String = listOfNotNull(
 ).joinToString("  ·  ")
 
 @Composable
-fun Choice(label: String, options: List<String>, select: (String) -> Unit) {
+fun Choice(label: String, options: List<String>, compact: Boolean = false, select: (String) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     Box {
-        TextButton(onClick = { expanded = true }) {
-            Text(label, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("  ▾")
+        if (compact) {
+            IconButton(onClick = { expanded = true }, modifier = Modifier.semantics { contentDescription = label }) {
+                Text("⋯", style = MaterialTheme.typography.titleLarge)
+            }
+        } else {
+            TextButton(onClick = { expanded = true }) {
+                Text(label, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("  ▾")
+            }
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             options.forEach { option ->
@@ -63,9 +71,10 @@ fun Choice(label: String, options: List<String>, select: (String) -> Unit) {
 @Composable
 fun NewNote(
     library: Library, spaceName: String, parent: String? = null,
-    cancel: () -> Unit, created: (Note) -> Unit,
+    cancel: () -> Unit, kinds: List<String> = if (parent == null) listOf("Memo", "Task", "Project", "Recurring task", "Journal")
+        else listOf("Task", "Recurring task"), created: (Note) -> Unit,
 ) {
-    var kind by rememberSaveable { mutableStateOf(if (parent == null) "Memo" else "Task") }
+    var kind by rememberSaveable { mutableStateOf(kinds.first()) }
     var text by rememberSaveable { mutableStateOf("") }
     if (kind == "Recurring task") {
         SeriesForm(library, null, parent, text, cancel, created)
@@ -81,9 +90,7 @@ fun NewNote(
         title = { Text(if (parent == null) "New note" else "Add task") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                val options = if (parent == null) listOf("Memo", "Task", "Project", "Recurring task", "Journal")
-                    else listOf("Task", "Recurring task")
-                Choice(kind, options) { kind = it }
+                if (kinds.size > 1) Choice(kind, kinds) { kind = it }
                 OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), minLines = 3, maxLines = 8,
                     placeholder = { Text(if (kind == "Task") "What needs doing?" else "Title and Markdown") })
                 Spacer(Modifier.height(8.dp))

@@ -444,3 +444,129 @@ pub(super) fn write(
         },
     );
 }
+
+pub(super) fn selected_journal(layout: &layout::Layout) -> Option<String> {
+    let index = layout.journal_picker.selected().checked_sub(1)?;
+    layout
+        .journal_choices
+        .borrow()
+        .get(index as usize)
+        .map(|(id, _)| id.clone())
+}
+
+pub(super) fn entry_dates(layout: &layout::Layout, request: &mut Value) {
+    for (name, input) in [
+        ("entry-from", &layout.entry_from),
+        ("entry-through", &layout.entry_through),
+    ] {
+        if !input.text().trim().is_empty() {
+            request[name] = input.text().trim().into();
+        }
+    }
+}
+
+pub(super) fn timeline_filters(ui: &Workspace, request: &mut Value) {
+    let mut filter = json!({"op":"list","kind":"journal"});
+    if request["space"].is_string() {
+        filter["space"] = request["space"].clone();
+    }
+    if let Ok(result) = call(&ui.core, filter) {
+        let journals = items(&result, "notes");
+        let selected = match request.get("journal") {
+            Some(id) => id.as_str().map(str::to_owned),
+            None => selected_journal(&ui.layout),
+        };
+        let choices: Vec<_> = journals
+            .iter()
+            .filter_map(|n| Some((n["id"].as_str()?.to_owned(), details::title(n).to_owned())))
+            .collect();
+        let layout = &ui.layout;
+        let next = selected
+            .as_ref()
+            .and_then(|id| choices.iter().position(|(candidate, _)| candidate == id))
+            .map_or(0, |i| i as u32 + 1);
+        // Refreshing entries after a selection normally leaves the choices alone.
+        // Resetting the model also resets GTK's selection and emits more notifications.
+        let choices_changed = *layout.journal_choices.borrow() != choices;
+        let loading = ui.loading.replace(true);
+        if choices_changed {
+            let labels = std::iter::once("All journals")
+                .chain(choices.iter().map(|(_, title)| title.as_str()))
+                .collect::<Vec<_>>();
+            let model = gtk::StringList::new(&labels);
+            layout.journal_choices.replace(choices);
+            layout.journal_picker.set_model(Some(&model));
+        }
+        if layout.journal_picker.selected() != next {
+            layout.journal_picker.set_selected(next);
+        }
+        ui.loading.set(loading);
+    }
+    request["journal"] = json!(selected_journal(&ui.layout));
+    entry_dates(&ui.layout, request);
+}
+
+pub(super) fn timeline_chart(ui: &Rc<Workspace>) {
+    let open = &ui.layout.chart_open;
+    open.set(!open.get());
+    update_timeline_chart(ui);
+}
+
+pub(super) fn update_timeline_chart(ui: &Workspace) {
+    let layout = &ui.layout;
+    let selected = layout.view() == "timeline" && selected_journal(layout).is_some();
+    let open = selected && layout.chart_open.get();
+    layout
+        .chart_toggle
+        .set_label(if open { "Hide chart" } else { "Daily chart" });
+    layout.chart_toggle.set_sensitive(selected);
+    layout.chart_host.set_visible(open);
+    if open {
+        chart::render_inline(&layout.chart_host, &ui.notes.borrow());
+    }
+}
+
+pub(super) fn choose_entry(ui: &Rc<Workspace>) {
+    if !ui.save() {
+        return;
+    }
+    if ui.current.borrow()["kind"] == "journal" && ui.current.borrow()["archived"] != true {
+        let journal = ui.current.borrow().clone();
+        write(ui, journal, None, None);
+        return;
+    }
+    if ui.layout.view() == "timeline"
+        && let Some(id) = selected_journal(&ui.layout)
+        && let Some(journal) = ui.request(json!({"op":"get","id":id}))
+        && journal["archived"] != true
+    {
+        write(ui, journal, None, None);
+        return;
+    }
+    let Some(result) = ui.request(json!({"op":"list","kind":"journal"})) else {
+        return;
+    };
+    let journals = items(&result, "notes")
+        .iter()
+        .filter(|n| n["archived"] != true)
+        .cloned()
+        .collect::<Vec<_>>();
+    if journals.is_empty() {
+        ui.toast("Create a journal to add an entry");
+        return;
+    }
+    let body = gtk::Box::new(Vertical, 8);
+    let choices = journals.iter().map(details::title).collect::<Vec<_>>();
+    let select = forms::choices(&forms::group(&body), "Journal", &choices, 0);
+    drop(choices);
+    present(ui, "New entry", "Continue", &body, move |ui| {
+        if let Some(journal) = journals.get(select.selected() as usize).cloned() {
+            glib::idle_add_local_once(glib::clone!(
+                #[weak]
+                ui,
+                move || write(&ui, journal, None, None)
+            ));
+        }
+        Ok(())
+    });
+}

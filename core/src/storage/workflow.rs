@@ -82,8 +82,13 @@ impl Store {
     }
 
     pub(super) fn mutate(&mut self, op: &str, req: &Value) -> Result<String> {
+        let decision = if op == "triage" {
+            Some(field(req, "decision")?)
+        } else {
+            None
+        };
         let creating = op == "create";
-        let converting = op == "convert";
+        let converting = op == "convert" || matches!(decision, Some("task" | "project"));
         let key = if creating {
             id()
         } else {
@@ -94,15 +99,28 @@ impl Store {
         } else {
             self.note(&key)?
         };
+        if let Some(decision) = decision {
+            if !matches!(decision, "keep" | "skip" | "trash" | "task" | "project") {
+                return Err("Unknown Inbox decision".into());
+            }
+            if old["inbox"] != true || old["trashed"] == true {
+                return Err("This note has already left Inbox".into());
+            }
+            if req["expected"] != old["version"] {
+                return Err(
+                    "This note changed on another device. Your draft is still here.".into(),
+                );
+            }
+        }
         let mut space = if creating {
             self.config.default.clone()
         } else {
             field(&old, "space")?.to_owned()
         };
-        let kind = if matches!(op, "update" | "skip") {
-            field(&old, "kind")?
-        } else {
-            field(req, "kind")?
+        let kind = match (op, decision) {
+            (_, Some(kind @ ("task" | "project"))) => kind,
+            ("update" | "skip" | "triage", _) => field(&old, "kind")?,
+            _ => field(req, "kind")?,
         };
         if op == "skip" && (old["series"].is_null() || old["completed"] == true) {
             return Err("Choose an open recurring task to skip".into());
@@ -137,6 +155,15 @@ impl Store {
             return Err("Clear the tasks waiting on this prerequisite before promoting it".into());
         }
         for name in req.as_object().ok_or("Expected note fields")?.keys() {
+            if decision.is_some() {
+                if !matches!(
+                    name.as_str(),
+                    "op" | "id" | "decision" | "body" | "expected"
+                ) {
+                    return Err(format!("Unexpected Inbox field: {name}").into());
+                }
+                continue;
+            }
             let allowed =
                 matches!(
                     name.as_str(),
@@ -155,6 +182,21 @@ impl Store {
             ""
         };
         let mut changes = BTreeMap::<&str, Value>::new();
+        if let Some(decision) = decision {
+            if matches!(decision, "keep" | "task" | "project") {
+                changes.insert("inbox", false.into());
+            }
+            if decision == "trash" {
+                changes.insert("trashed", true.into());
+            }
+            if req.get("body").is_some() {
+                let body = validate_body(req, false)?;
+                if old["body"] != body {
+                    changes.insert("body", body.into());
+                    changes.insert("modified", now().into());
+                }
+            }
+        }
         if converting {
             changes.insert("kind", kind.into());
             changes.insert("inbox", false.into());
@@ -257,7 +299,7 @@ impl Store {
             vec![]
         };
         let db = self.spaces.get_mut(&space).ok_or("Unknown space")?;
-        let reindex = if creating {
+        let reindex = if creating || changes.contains_key("body") {
             std::slice::from_ref(&key)
         } else {
             &[]
@@ -376,6 +418,31 @@ fn set_group_flag(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inbox_review_preserves_drafts_and_note_identity() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut db = Store::open(tmp.path())?;
+        let captured = db.write("capture", &json!({"body":"Follow up"}))?;
+        let request = json!({"id":captured["id"],"expected":captured["version"],"body":"Make the call","decision":"skip"});
+        let skipped = db.write("triage", &request)?;
+        assert_eq!(skipped["inbox"], true);
+        assert!(db.write("triage", &request).is_err());
+        let task=db.write("triage",&json!({"id":captured["id"],"expected":skipped["version"],"body":"Call Alex","decision":"task"}))?;
+        assert_eq!(task["kind"], "task");
+        assert_eq!(task["inbox"], false);
+        assert_eq!(task["id"], captured["id"]);
+        assert_eq!(task["space"], captured["space"]);
+        assert_eq!(db.list(&json!({"query":"Alex"}))?["notes"], json!([task]));
+        assert!(
+            db.write(
+                "triage",
+                &json!({"id":task["id"],"expected":task["version"],"decision":"trash"})
+            )
+            .is_err()
+        );
+        Ok(())
+    }
 
     #[test]
     fn project_copy_remaps_prerequisites_and_preserves_body_links() -> Result<()> {

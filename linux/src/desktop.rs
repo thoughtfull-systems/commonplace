@@ -17,8 +17,10 @@ mod capture;
 mod chart;
 mod details;
 mod forms;
+mod inbox;
 mod journal;
 mod layout;
+mod markdown;
 mod review;
 mod spaces;
 #[cfg(test)]
@@ -147,6 +149,8 @@ struct Workspace {
     window: adw::ApplicationWindow,
     layout: layout::Layout,
     capture: capture::Capture,
+    inbox: RefCell<Option<Rc<inbox::Session>>>,
+    workspace_views: Cell<[&'static str; 3]>,
     status: RefCell<Value>,
     notes: RefCell<Vec<Value>>,
     current: RefCell<Value>,
@@ -154,7 +158,6 @@ struct Workspace {
     // True while replacing widgets' content programmatically.
     loading: Cell<bool>,
     dirty: Cell<bool>,
-    skipped: RefCell<Vec<String>>,
     history: RefCell<Vec<details::Location>>,
     today: Cell<chrono::NaiveDate>,
 }
@@ -167,13 +170,14 @@ impl Workspace {
             window,
             layout,
             capture: capture::Capture::new(app),
+            inbox: RefCell::default(),
+            workspace_views: Cell::new(["memos", "execute", "timeline"]),
             status: RefCell::default(),
             notes: RefCell::default(),
             current: RefCell::default(),
             save_after: Cell::default(),
             loading: Cell::default(),
             dirty: Cell::default(),
-            skipped: RefCell::default(),
             history: RefCell::default(),
             today: Cell::new(Local::now().date_naive()),
         });
@@ -188,12 +192,22 @@ impl Workspace {
         self.capture.connect(ui);
         details::connect(ui);
         weekly::connect(ui);
+        action(
+            w,
+            "inbox-review",
+            &["<Ctrl>i"],
+            glib::clone!(
+                #[weak]
+                ui,
+                move || inbox::start(&ui)
+            ),
+        );
         w.connect_close_request(glib::clone!(
             #[weak]
             ui,
             #[upgrade_or]
             glib::Propagation::Proceed,
-            move |_| if ui.save() {
+            move |_| if inbox::stop(&ui) && ui.save() {
                 glib::Propagation::Proceed
             } else {
                 glib::Propagation::Stop
@@ -239,21 +253,11 @@ impl Workspace {
                 #[weak]
                 ui,
                 move || {
-                    ui.layout.split.set_show_sidebar(true);
-                    ui.layout.search.grab_focus();
-                }
-            ),
-        );
-        action(
-            w,
-            "sidebar",
-            &["<Ctrl>b"],
-            glib::clone!(
-                #[weak]
-                ui,
-                move || {
-                    let split = &ui.layout.split;
-                    split.set_show_sidebar(!split.shows_sidebar());
+                    if ui.show_library() {
+                        ui.layout.search_open.set(true);
+                        ui.layout.filters.set_visible(true);
+                        ui.layout.search.grab_focus();
+                    }
                 }
             ),
         );
@@ -277,7 +281,7 @@ impl Workspace {
         action(
             w,
             "process",
-            &["<Ctrl>Return", "<Ctrl>KP_Enter"],
+            &[],
             glib::clone!(
                 #[weak]
                 ui,
@@ -304,32 +308,94 @@ impl Workspace {
                 move || ui.sync()
             ),
         );
-        l.kind.connect_selected_notify(glib::clone!(
+        action(
+            w,
+            "apply-entry-dates",
+            &[],
+            glib::clone!(
+                #[weak]
+                ui,
+                move || ui.filter_changed()
+            ),
+        );
+        for date in [&l.entry_from, &l.entry_through] {
+            date.connect_activate(glib::clone!(
+                #[weak]
+                ui,
+                move |_| ui.filter_changed()
+            ));
+        }
+        l.journal_picker.connect_selected_notify(glib::clone!(
             #[weak]
             ui,
-            move |_| ui.filter_changed()
+            move |_| {
+                if !ui.loading.get() {
+                    // Let the dropdown finish handling the selection before refreshing the list.
+                    glib::idle_add_local_once(glib::clone!(
+                        #[weak]
+                        ui,
+                        move || {
+                            if ui.layout.view() == "timeline" {
+                                ui.filter_changed();
+                            }
+                        }
+                    ));
+                }
+            }
         ));
+        for (name, handler) in [
+            ("choose-entry", journal::choose_entry as fn(&Rc<Workspace>)),
+            ("timeline-chart", journal::timeline_chart),
+        ] {
+            action(
+                w,
+                name,
+                &[],
+                glib::clone!(
+                    #[weak]
+                    ui,
+                    move || handler(&ui)
+                ),
+            );
+        }
         l.scope.connect_selected_notify(glib::clone!(
             #[weak]
             ui,
             move |_| ui.filter_changed()
         ));
+        for (index, tab) in l.workspaces.iter().enumerate() {
+            tab.connect_clicked(glib::clone!(
+                #[weak]
+                ui,
+                move |_| ui.show_view(ui.workspace_views.get()[index])
+            ));
+            action(
+                w,
+                ["show-memos", "show-tasks", "show-journals"][index],
+                &[&format!("<Ctrl>{}", index + 1)],
+                glib::clone!(
+                    #[weak]
+                    ui,
+                    move || ui.show_view(ui.workspace_views.get()[index])
+                ),
+            );
+        }
         for (index, tab) in l.modes.iter().enumerate() {
             tab.connect_toggled(glib::clone!(
                 #[weak]
                 ui,
-                move |tab| if tab.is_active() {
-                    ui.filter_changed()
+                move |tab| if tab.is_active() && !ui.loading.get() {
+                    ui.show_view(layout::VIEWS[index].0);
                 }
             ));
             action(
                 w,
                 layout::VIEWS[index].0,
-                &[&format!("<Ctrl>{}", index + 1)],
+                &[],
                 glib::clone!(
                     #[weak]
-                    tab,
-                    move || tab.set_active(true)
+                    ui,
+                    move || ui.show_view(layout::VIEWS[index].0)
                 ),
             );
         }
@@ -352,7 +418,16 @@ impl Workspace {
             ui,
             move |search| {
                 search.set_text("");
-                ui.layout.editor.grab_focus();
+                ui.layout.search_open.set(false);
+                ui.layout.update_mode();
+                ui.layout.list.grab_focus();
+            }
+        ));
+        l.note_preview_tab.connect_toggled(glib::clone!(
+            #[weak]
+            ui,
+            move |tab| if tab.is_active() {
+                markdown::render(&ui);
             }
         ));
         l.list.connect_row_activated(glib::clone!(
@@ -365,31 +440,26 @@ impl Workspace {
             ui,
             move |_| ui.resolve()
         ));
-        l.skip.connect_clicked(glib::clone!(
-            #[weak]
-            ui,
-            move |_| {
-                if ui.save() {
-                    if let Some(id) = ui.current.borrow()["id"].as_str() {
-                        ui.skipped.borrow_mut().push(id.into());
-                    }
-                    ui.reload(None);
-                }
-            }
-        ));
         l.empty_button.connect_clicked(glib::clone!(
             #[weak]
             ui,
             move |_| {
-                if !ui.skipped.borrow().is_empty() {
-                    ui.filter_changed();
-                } else if !ui.layout.search.text().is_empty() {
+                if !ui.layout.search.text().is_empty() {
                     ui.layout.search.set_text("");
                 } else {
                     match ui.layout.view() {
                         "execute" => ui.layout.set_view("plan"),
-                        "plan" | "review" | "trash" => ui.layout.set_view("all"),
-                        _ => ui.capture(),
+                        "plan" | "review" => ui.layout.set_view("work"),
+                        "trash" => ui.layout.set_view("memos"),
+                        "timeline" => journal::choose_entry(&ui),
+                        "recurrences" => {
+                            let _ = gtk::prelude::WidgetExt::activate_action(
+                                &ui.window,
+                                "win.series",
+                                None,
+                            );
+                        }
+                        _ => forms::create(&ui),
                     }
                 }
             }
@@ -415,20 +485,32 @@ impl Workspace {
             return;
         }
         if let Some(id) = id {
+            if !inbox::stop(self) {
+                return;
+            }
             let Some(target) = self.request(json!({"op":"get", "id":id})) else {
                 return;
             };
             self.loading.set(true);
             self.layout.scope.set_selected(0);
-            self.layout.kind.set_selected(0);
             self.layout.search.set_text("");
+            if target["kind"] == "entry" {
+                self.layout.journal_picker.set_selected(0);
+                self.layout.entry_from.set_text("");
+                self.layout.entry_through.set_text("");
+            }
             self.layout.set_view(if target["trashed"] == true {
                 "trash"
             } else {
-                "all"
+                match target["kind"].as_str() {
+                    Some("task" | "project") => "work",
+                    Some("journal") => "journals",
+                    Some("entry") => "timeline",
+                    Some("series") => "recurrences",
+                    _ => "memos",
+                }
             });
             self.loading.set(false);
-            self.skipped.borrow_mut().clear();
             self.refresh(true);
             self.reload(Some(id));
             self.focus_editor();
@@ -437,8 +519,8 @@ impl Workspace {
         }
     }
 
-    fn quit(&self) {
-        if !self.save() {
+    fn quit(self: &Rc<Self>) {
+        if !inbox::stop(self) || !self.save() {
             self.window.present();
         } else if self.capture.has_draft() {
             self.capture.window.present();
@@ -479,11 +561,39 @@ impl Workspace {
         }
     }
 
+    fn show_library(self: &Rc<Self>) -> bool {
+        if !self.save() {
+            return false;
+        }
+        self.history.borrow_mut().clear();
+        self.current.take();
+        self.layout.pages.set_visible_child_name("library");
+        self.reload(None);
+        true
+    }
+
+    fn show_view(self: &Rc<Self>, view: &str) {
+        if !self.save() {
+            self.loading.set(true);
+            self.layout.set_view(self.layout.rendered_view.get());
+            self.layout.update_mode();
+            self.loading.set(false);
+            return;
+        }
+        self.loading.set(true);
+        if layout::workspace(view) != layout::workspace(self.layout.rendered_view.get()) {
+            self.layout.search_open.set(false);
+            self.layout.search.set_text("");
+        }
+        self.layout.set_view(view);
+        self.loading.set(false);
+        self.show_library();
+    }
+
     fn filter_changed(self: &Rc<Self>) {
         if self.loading.get() || !self.save() {
             return;
         }
-        self.skipped.borrow_mut().clear();
         self.reload(None);
     }
 
@@ -516,13 +626,20 @@ impl Workspace {
         let l = &self.layout;
         let status = self.status.borrow();
         let view = l.view();
-        let mut request = json!({"op":"list", "view":view});
-        l.kind.set_visible(view == "all");
-        if view == "all"
-            && let Some(kind) = weekly::kind(l.kind.selected())
-        {
-            request["kind"] = kind.into();
+        if !matches!(view, "trash" | "review") {
+            let mut workspace_views = self.workspace_views.get();
+            workspace_views[layout::workspace(view)] = view;
+            self.workspace_views.set(workspace_views);
         }
+        l.update_mode();
+        let mut request = match view {
+            "memos" => json!({"op":"list","kind":"memo","inbox":false}),
+            "journals" => json!({"op":"list","kind":"journal"}),
+            "timeline" => json!({"op":"list","kind":"entry"}),
+            "recurrences" => json!({"op":"list","kind":"series","inbox":false}),
+            "work" => json!({"op":"list","kinds":["task","project"],"inbox":false}),
+            _ => json!({"op":"list","view":view}),
+        };
         if let Some(space) = l
             .scope
             .selected()
@@ -530,6 +647,9 @@ impl Workspace {
             .and_then(|i| spaces(&status).get(i as usize))
         {
             request["space"] = space["id"].clone();
+        }
+        if view == "timeline" {
+            journal::timeline_filters(self, &mut request);
         }
         let query = l.search.text();
         if !query.trim().is_empty() {
@@ -543,16 +663,19 @@ impl Workspace {
         let Value::Array(mut notes) = notes else {
             return;
         };
+        if view == "execute" {
+            notes.sort_by_key(layout::do_group);
+        }
         // Autosaving an edit can remove the last match from a note. Keep the
         // editor on that note until the next navigation or filter change so
         // subsequent keystrokes cannot silently edit another result.
-        if !query.trim().is_empty()
-            && let Some(id) = desired
+        if let Some(id) = desired
             && !notes.iter().any(|note| note["id"] == id)
             && let Ok(note) = call(&self.core, json!({"op":"get","id":id}))
             && match view {
-                "inbox" => note["inbox"] == true && note["trashed"] != true,
-                "all" => note["trashed"] != true,
+                "memos" | "work" | "journals" | "timeline" | "recurrences" => {
+                    note["trashed"] != true && (!query.trim().is_empty() || note["inbox"] == true)
+                }
                 "trash" => note["trashed"] == true,
                 _ => self.current.borrow()["version"] == note["version"],
             }
@@ -560,26 +683,23 @@ impl Workspace {
         {
             notes.insert(0, note);
         }
-        notes.retain(|note| !self.skipped.borrow().iter().any(|id| note["id"] == *id));
         let active = self.current.borrow();
         let id = desired.or_else(|| active["id"].as_str());
-        let current_index = notes
-            .iter()
-            .position(|n| n["id"].as_str() == id)
-            .unwrap_or(0);
+        let current_index = id.and_then(|id| notes.iter().position(|n| n["id"] == id));
         drop(active);
-        let selected = notes.get(current_index).cloned().unwrap_or_default();
+        let selected = current_index
+            .map(|index| notes[index].clone())
+            .unwrap_or_default();
         if *self.notes.borrow() != notes || view != l.rendered_view.get() {
-            l.render_rows(&self.core, &status, &notes);
+            l.render_rows(self, &status, &notes);
             *self.notes.borrow_mut() = notes;
         }
-        l.display(
-            &status,
-            &selected,
-            current_index,
-            self.notes.borrow().len(),
-            !self.skipped.borrow().is_empty(),
-        );
+        l.display(&status, &selected, current_index, self.notes.borrow().len());
+        journal::update_timeline_chart(self);
+        if selected.is_null() && l.pages.visible_child_name().as_deref() == Some("note") {
+            self.history.borrow_mut().clear();
+            l.pages.set_visible_child_name("library");
+        }
         self.loading.set(true);
         l.panel.display(self, &selected);
         self.loading.set(false);
@@ -600,14 +720,17 @@ impl Workspace {
     }
 
     fn focus_editor(&self) {
-        if self.layout.split.is_collapsed() {
-            self.layout.split.set_show_sidebar(false);
+        if !self.current.borrow().is_null() {
+            self.layout.pages.set_visible_child_name("note");
+            self.layout.editor.grab_focus();
         }
-        self.layout.editor.grab_focus();
     }
 
     fn load(&self, note: Value) {
         let old = self.current.replace(note.clone());
+        if old["id"] != note["id"] {
+            self.layout.note_write_tab.set_active(true);
+        }
         if !note.is_null() && (old["id"] != note["id"] || old["body"] != note["body"]) {
             self.loading.set(true);
             let b = self.layout.editor.buffer();
@@ -679,8 +802,13 @@ impl Workspace {
                     ui.save_after.set(None);
                     ui.dirty.set(false);
                     ui.layout.recover.set_visible(false);
+                    let id = ui.current.borrow()["id"].as_str().map(str::to_owned);
                     ui.current.take();
                     ui.refresh(true);
+                    if let Some(id) = id {
+                        ui.reload(Some(&id));
+                        ui.focus_editor();
+                    }
                 }
             ),
         );

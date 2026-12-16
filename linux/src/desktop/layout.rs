@@ -1,5 +1,5 @@
-//! The collection stays visible beside the editor on desktop, and slides
-//! over it in narrow tiles. Query, Inbox state and space are independent.
+//! Classic tabs share a full-window library. An editor or an Inbox pass
+//! takes over the window until the user returns to the library.
 
 use super::*;
 use gtk::{
@@ -17,12 +17,20 @@ pub(super) fn install_style() {
     );
     let update = move |manager: &adw::StyleManager| {
         let colors = match (manager.is_high_contrast(), manager.is_dark()) {
-            (true, _) => "",
-            (_, false) => ":root { --accent-bg-color: #2d3c58; --accent-fg-color: white;
-                --accent-color: #2d3c58; --window-bg-color: #fdfcf9; --sidebar-bg-color: #f3f2ee;
-                --sidebar-fg-color: #292d33; --window-fg-color: #242933; }",
-            (_, true) => ":root { --accent-bg-color: #edaf6d; --accent-color: #edaf6d;
-                --accent-fg-color: #35230f; --window-bg-color: #242424; --sidebar-bg-color: #202020; }",
+            (true, _) => ":root { --cp-chrome: var(--window-bg-color); --cp-surface: var(--view-bg-color);
+                --cp-field: var(--view-bg-color); --cp-line: var(--window-fg-color);
+                --cp-muted: var(--window-fg-color); --cp-selected: var(--accent-bg-color);
+                --cp-selected-fg: var(--accent-fg-color); --cp-warn: var(--error-color); --cp-warn-bg: var(--view-bg-color); }",
+            (_, false) => ":root { --accent-bg-color: #2d3c58; --accent-fg-color: #ffffff;
+                --accent-color: #2d3c58; --window-bg-color: #faf9f6; --window-fg-color: #222630;
+                --cp-chrome: #f0eeea; --cp-surface: #fffefb; --cp-field: #f5f3ef; --cp-line: #dedbd4;
+                --cp-muted: #5e6269; --cp-selected: #e9edf4; --cp-selected-fg: #222630;
+                --cp-warn: #893420; --cp-warn-bg: #f4e8e2; }",
+            (_, true) => ":root { --accent-bg-color: #edaf6d; --accent-fg-color: #2d2115;
+                --accent-color: #edaf6d; --window-bg-color: #242321; --window-fg-color: #f6f0e9;
+                --cp-chrome: #2c2a28; --cp-surface: #302e2b; --cp-field: #282725; --cp-line: #47433e;
+                --cp-muted: #c2bbb2; --cp-selected: #3d3328; --cp-selected-fg: #f6f0e9;
+                --cp-warn: #ffb59c; --cp-warn-bg: #44312b; }",
         };
         provider.load_from_string(&format!("{colors}\n{}", include_str!("desktop.css")));
     };
@@ -56,6 +64,53 @@ pub(super) fn button(icon: &str, tooltip: &str, action: &str) -> gtk::Button {
         .build()
 }
 
+pub(super) fn command(label: &str, icon: &str, action: &str, style: &str) -> gtk::Button {
+    let content = gtk::Box::new(Horizontal, 6);
+    content.set_halign(Align::Center);
+    content.append(&gtk::Image::from_icon_name(icon));
+    content.append(&gtk::Label::new(Some(label)));
+    let button = gtk::Button::builder()
+        .child(&content)
+        .valign(Align::Center)
+        .css_classes(["classic-button", style])
+        .build();
+    if !action.is_empty() {
+        button.set_action_name(Some(action));
+    }
+    button
+}
+
+fn workspace_icon(outline: &str) -> gtk::DrawingArea {
+    let path = gtk::gsk::Path::parse(outline).expect("valid workspace icon path");
+    let icon = gtk::DrawingArea::builder()
+        .content_width(17)
+        .content_height(17)
+        .valign(Align::Center)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .build();
+    icon.set_draw_func(move |icon, cr, width, height| {
+        let size = f64::from(width.min(height));
+        cr.translate(
+            (f64::from(width) - size) / 2.,
+            (f64::from(height) - size) / 2.,
+        );
+        cr.scale(size / 24., size / 24.);
+        path.to_cairo(cr);
+        let color = icon.color();
+        cr.set_source_rgba(
+            color.red().into(),
+            color.green().into(),
+            color.blue().into(),
+            color.alpha().into(),
+        );
+        cr.set_line_width(1.65);
+        cr.set_line_cap(gtk::cairo::LineCap::Round);
+        cr.set_line_join(gtk::cairo::LineJoin::Round);
+        let _ = cr.stroke();
+    });
+    icon
+}
+
 pub(super) fn editor(label: &str) -> gtk::TextView {
     let view = gtk::TextView::builder()
         .wrap_mode(gtk::WrapMode::WordChar)
@@ -79,6 +134,62 @@ pub(super) fn editor(label: &str) -> gtk::TextView {
             .pixels_below_lines(12)
             .build(),
     );
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed(glib::clone!(
+        #[weak]
+        view,
+        #[upgrade_or]
+        glib::Propagation::Proceed,
+        move |_, key, _, modifiers| {
+            use commonplace_core::markdown::{ListKey, list_edit};
+            use gtk::gdk::{Key, ModifierType};
+            let mods = modifiers
+                & (ModifierType::CONTROL_MASK
+                    | ModifierType::SHIFT_MASK
+                    | ModifierType::ALT_MASK
+                    | ModifierType::SUPER_MASK);
+            let edit_key = match (key, mods) {
+                (Key::Return | Key::KP_Enter, m) if m.is_empty() => ListKey::Enter,
+                (Key::Return | Key::KP_Enter, ModifierType::SHIFT_MASK) => ListKey::ShiftEnter,
+                (Key::Tab, m) if m.is_empty() => ListKey::Tab,
+                (Key::ISO_Left_Tab | Key::Tab, ModifierType::SHIFT_MASK) => ListKey::ShiftTab,
+                (Key::Up, ModifierType::ALT_MASK) => ListKey::MoveUp,
+                (Key::Down, ModifierType::ALT_MASK) => ListKey::MoveDown,
+                _ => return glib::Propagation::Proceed,
+            };
+            let buffer = view.buffer();
+            if !view.is_editable() || buffer.has_selection() {
+                return glib::Propagation::Proceed;
+            }
+            let body = text(&view);
+            if body.len() > 128 * 1024 {
+                return glib::Propagation::Proceed;
+            }
+            let at = body
+                .char_indices()
+                .nth(buffer.cursor_position() as usize)
+                .map_or(body.len(), |(i, _)| i);
+            let Some(edit) = list_edit(&body, at, edit_key) else {
+                return glib::Propagation::Proceed;
+            };
+            let mut updated = body.clone();
+            buffer.begin_user_action();
+            for (range, replacement) in edit.replacements() {
+                let offset = |i| body[..i].chars().count() as i32;
+                let mut start = buffer.iter_at_offset(offset(range.start));
+                let mut end = buffer.iter_at_offset(offset(range.end));
+                buffer.delete(&mut start, &mut end);
+                buffer.insert(&mut start, replacement);
+                updated.replace_range(range.clone(), replacement);
+            }
+            let position = updated[..edit.cursor()].chars().count() as i32;
+            buffer.place_cursor(&buffer.iter_at_offset(position));
+            buffer.end_user_action();
+            glib::Propagation::Stop
+        }
+    ));
+    view.add_controller(keys);
     view
 }
 
@@ -101,37 +212,59 @@ pub(super) fn scroll(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
 }
 
 pub(super) struct Layout {
-    pub split: adw::OverlaySplitView,
+    pub pages: gtk::Stack,
+    pub inbox: gtk::Box,
     pub scope: gtk::DropDown,
-    pub kind: gtk::DropDown,
     pub routines: weekly::Routines,
     pub search: gtk::SearchEntry,
     pub modes: Vec<gtk::ToggleButton>,
+    pub workspaces: Vec<gtk::ToggleButton>,
+    pub journal_picker: gtk::DropDown,
+    pub entry_from: gtk::Entry,
+    pub entry_through: gtk::Entry,
+    pub journal_choices: RefCell<Vec<(String, String)>>,
+    journal_filters: gtk::Box,
+    mode_actions: [gtk::Box; 3],
+    view_tabs: gtk::Box,
     pub panel: details::Panel,
     pub list: gtk::ListBox,
     pub editor: gtk::TextView,
     pub save_status: gtk::Label,
     pub toasts: adw::ToastOverlay,
-    pub skip: gtk::Button,
     pub empty_button: gtk::Button,
     pub recover: gtk::Button,
     pub rendered_view: Cell<&'static str>,
     stack: gtk::Stack,
     empty: adw::StatusPage,
-    selection: gtk::Box,
-    process: gtk::Button,
     heading: gtk::Label,
-    summary: gtk::Label,
-    sync_status: gtk::Label,
+    pub filters: gtk::Box,
+    pub search_open: Cell<bool>,
+    task_tools: gtk::Box,
+    task_date: gtk::Label,
+    extra_task_views: gtk::MenuButton,
+    pub chart_host: gtk::Box,
+    pub chart_toggle: gtk::Button,
+    pub chart_open: Cell<bool>,
+    pub note_view: gtk::Stack,
+    pub note_preview: gtk::Box,
+    pub note_preview_tab: gtk::ToggleButton,
+    pub note_write_tab: gtk::ToggleButton,
+    workspace_title: gtk::Label,
+    sync_status: gtk::Button,
     metadata: gtk::Label,
 }
 
 pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) {
     let header = adw::HeaderBar::new();
-    header.set_title_widget(Some(&label(TITLE, "title")));
+    header.add_css_class("classic-chrome");
     let menu_model = gio::Menu::new();
+    menu_model.append(Some("Start Inbox review"), Some("win.inbox-review"));
     menu_model.append(Some("Quick capture"), Some("win.new"));
     menu_model.append(Some("New note…"), Some("win.create"));
+    menu_model.append(Some("Spaced review"), Some("win.spaced"));
+    menu_model.append(Some("GTD review"), Some("win.review"));
+    menu_model.append(Some("Journal prompts"), Some("win.prompts"));
+    menu_model.append(Some("Trash"), Some("win.trash"));
     menu_model.append(Some("Find a note"), Some("win.find"));
     menu_model.append(Some("Copy note link"), Some("win.link"));
     menu_model.append(Some("Spaces and devices"), Some("win.spaces"));
@@ -143,11 +276,22 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
         .tooltip_text("Main menu")
         .build();
     header.pack_start(&menu);
-    let capture = button("list-add-symbolic", "Quick capture (Ctrl+N)", "win.new");
-    capture.remove_css_class("flat");
-    capture.add_css_class("suggested-action");
-    capture.add_css_class("circular");
+    let brand = gtk::Box::new(Horizontal, 8);
+    let mark = label("C", "brand-mark");
+    mark.set_xalign(0.5);
+    mark.set_valign(Align::Center);
+    brand.append(&mark);
+    brand.append(&label(TITLE, "classic-brand"));
+    header.pack_start(&brand);
+    let capture = command("Capture", "list-add-symbolic", "win.new", "classic-outline");
+    capture.set_tooltip_text(Some("Quick capture (Ctrl+N)"));
     header.pack_end(&capture);
+    let find = command("Find", "system-search-symbolic", "win.find", "flat");
+    find.set_tooltip_text(Some("Find a note (Ctrl+F)"));
+    header.pack_end(&find);
+    let narrow_find = button("system-search-symbolic", "Find a note (Ctrl+F)", "win.find");
+    narrow_find.set_visible(false);
+    header.pack_end(&narrow_find);
 
     let scope = gtk::DropDown::from_strings(&["All spaces"]);
     scope.set_tooltip_text(Some("Filter by space"));
@@ -157,117 +301,279 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
         .build();
     search.set_tooltip_text(Some("Find a note (Ctrl+F)"));
     search.add_css_class("memo-search");
-    let modes = gtk::Box::new(Horizontal, 0);
-    modes.add_css_class("linked");
-    modes.add_css_class("memo-modes");
-    modes.set_halign(Align::Fill);
+    let workspace_tabs = gtk::Box::new(Horizontal, 0);
+    workspace_tabs.add_css_class("workspace-tabs");
+    workspace_tabs.set_halign(Align::Center);
+    header.set_title_widget(Some(&workspace_tabs));
+    let mut workspaces = Vec::new();
+    for (title, outline) in [
+        (
+            "Memos",
+            "M14 2H6a2 2 0 0 0 -2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2V8z M14 2v6h6M8 13h8m-8 4h6",
+        ),
+        (
+            "Tasks",
+            "M7 4H17A3 3 0 0 1 20 7V17A3 3 0 0 1 17 20H7A3 3 0 0 1 4 17V7A3 3 0 0 1 7 4Z M8 12l3 3 5 -6",
+        ),
+        (
+            "Journals",
+            "M7 3H18A2 2 0 0 1 20 5V19A2 2 0 0 1 18 21H7A2 2 0 0 1 5 19V5A2 2 0 0 1 7 3Z M9 3v18M2 7h4M2 12h4m-4 5h4m6-9h5",
+        ),
+    ] {
+        let tab = gtk::ToggleButton::new();
+        let content = gtk::Box::new(Horizontal, 6);
+        content.append(&workspace_icon(outline));
+        content.append(&gtk::Label::new(Some(title)));
+        tab.set_child(Some(&content));
+        tab.set_group(workspaces.first());
+        tab.add_css_class("flat");
+        workspace_tabs.append(&tab);
+        workspaces.push(tab);
+    }
+    workspaces[0].set_active(true);
+    let view_tabs = gtk::Box::new(Horizontal, 0);
+    view_tabs.add_css_class("memo-modes");
+    view_tabs.set_halign(Align::Start);
+    view_tabs.set_visible(false);
     let mut tabs = Vec::new();
-    for (index, (_, title)) in VIEWS.into_iter().enumerate() {
+    for (_, title) in VIEWS {
         let tab = gtk::ToggleButton::with_label(title);
-        if title == "Trash" {
-            tab.set_icon_name("user-trash-symbolic");
-        }
-        tab.set_tooltip_text(Some(&format!("{title} (Ctrl+{})", index + 1)));
         tab.set_group(tabs.first());
-        tab.set_hexpand(true);
-        modes.append(&tab);
+        tab.set_visible(false);
+        view_tabs.append(&tab);
         tabs.push(tab);
     }
     tabs[0].set_active(true);
-    let controls = gtk::Box::new(Vertical, 10);
-    inset(&controls, 14, 12);
-    let filters = gtk::Box::new(Horizontal, 6);
-    let kind = gtk::DropDown::from_strings(&weekly::KINDS);
-    kind.set_tooltip_text(Some("Filter by note kind"));
-    kind.set_visible(false);
-    scope.set_hexpand(true);
+    let controls = gtk::Box::new(Vertical, 16);
+    let filters = gtk::Box::new(Horizontal, 8);
+    search.set_hexpand(true);
+    filters.append(&search);
     filters.append(&scope);
-    filters.append(&kind);
+    let titles = gtk::Box::new(Vertical, 3);
+    titles.set_hexpand(true);
+    let workspace_title = label("Memos", "classic-title");
+    let task_date = label("", "classic-caption");
+    titles.append(&workspace_title);
+    titles.append(&task_date);
+    let title_row = gtk::Box::new(Horizontal, 10);
+    title_row.set_valign(Align::Center);
+    title_row.append(&titles);
+    controls.append(&title_row);
+    let mode_actions: [gtk::Box; 3] = std::array::from_fn(|_| gtk::Box::new(Horizontal, 6));
+    for (row, commands) in mode_actions.iter().zip([
+        &[("New memo", "win.create", "suggested-action")][..],
+        &[("New task", "win.create", "classic-outline")],
+        &[
+            ("New journal", "win.journal", "classic-outline"),
+            ("New entry", "win.choose-entry", "suggested-action"),
+        ],
+    ]) {
+        row.set_valign(Align::Center);
+        for (name, action, style) in commands {
+            let button = if *name == "New journal" {
+                gtk::Button::builder()
+                    .label(*name)
+                    .action_name(*action)
+                    .css_classes(["classic-button", style])
+                    .build()
+            } else {
+                command(name, "list-add-symbolic", action, style)
+            };
+            row.append(&button);
+        }
+        title_row.append(row);
+    }
+    let task_tools = gtk::Box::new(Horizontal, 8);
+    let extra_views = gio::Menu::new();
+    for (title, action) in [
+        ("All tasks", "win.work"),
+        ("Series", "win.recurrences"),
+        ("New series", "win.series"),
+        ("GTD review", "win.review"),
+    ] {
+        extra_views.append(Some(title), Some(action));
+    }
+    let extra_task_views = gtk::MenuButton::builder()
+        .icon_name("view-more-symbolic")
+        .menu_model(&extra_views)
+        .tooltip_text("More task views")
+        .css_classes(["flat"])
+        .build();
+    task_tools.append(&extra_task_views);
+    let tail_space = gtk::Box::new(Horizontal, 0);
+    tail_space.set_hexpand(true);
+    task_tools.append(&tail_space);
+    let task_inbox = gtk::Button::builder()
+        .label("Start Inbox review")
+        .action_name("win.inbox-review")
+        .css_classes(["classic-button", "classic-outline"])
+        .build();
+    task_tools.append(&task_inbox);
+    let subbar = gtk::Box::new(Horizontal, 8);
+    subbar.append(&view_tabs);
+    subbar.append(&task_tools);
+    task_tools.set_hexpand(true);
+    controls.append(&subbar);
     controls.append(&filters);
-    controls.append(&search);
-    controls.append(&modes);
+    let journal_filters = gtk::Box::new(Horizontal, 8);
+    let journal_picker = gtk::DropDown::from_strings(&["All journals"]);
+    journal_picker.set_tooltip_text(Some("Filter entries by journal"));
+    let dates = gtk::Box::new(Horizontal, 6);
+    let date = |placeholder: &str| {
+        gtk::Entry::builder()
+            .placeholder_text(placeholder)
+            .width_chars(11)
+            .max_width_chars(11)
+            .max_length(10)
+            .hexpand(true)
+            .build()
+    };
+    let entry_from = date("From YYYY-MM-DD");
+    let entry_through = date("To YYYY-MM-DD");
+    dates.append(&entry_from);
+    dates.append(&entry_through);
+    let apply_dates = button(
+        "view-refresh-symbolic",
+        "Apply date range",
+        "win.apply-entry-dates",
+    );
+    dates.append(&apply_dates);
+    let date_panel = gtk::Box::new(Vertical, 8);
+    inset(&date_panel, 6, 6);
+    date_panel.append(&dates);
+    let date_popup = gtk::Popover::new();
+    date_popup.set_child(Some(&date_panel));
+    let range = gtk::MenuButton::builder()
+        .label("Date range")
+        .popover(&date_popup)
+        .css_classes(["classic-outline"])
+        .build();
+    let chart_toggle = gtk::Button::with_label("Daily chart");
+    chart_toggle.add_css_class("flat");
+    chart_toggle.set_action_name(Some("win.timeline-chart"));
+    let subbar_space = gtk::Box::new(Horizontal, 0);
+    subbar_space.set_hexpand(true);
+    journal_picker.set_size_request(115, -1);
+    journal_filters.append(&journal_picker);
+    journal_filters.append(&range);
+    journal_filters.append(&subbar_space);
+    journal_filters.append(&chart_toggle);
+    controls.append(&journal_filters);
+    let chart_host = gtk::Box::new(Vertical, 0);
+    chart_host.set_visible(false);
 
-    let summary = label("", "secondary");
-    inset(&summary, 18, 3);
     let list = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::Single)
+        .activate_on_single_click(true)
         .css_classes(["memos"])
         .build();
-    let collection = gtk::Box::new(Vertical, 0);
+    let empty_button = gtk::Button::builder()
+        .halign(Align::Center)
+        .css_classes(["pill", "suggested-action"])
+        .build();
+    let empty = adw::StatusPage::builder().child(&empty_button).build();
+    let results = gtk::Stack::new();
+    results.add_named(&empty, Some("empty"));
+    results.add_named(&scroll(&list), Some("results"));
+
+    let collection = gtk::Box::new(Vertical, 16);
+    inset(&collection, 22, 24);
     collection.append(&controls);
-    collection.append(&summary);
-    collection.append(&scroll(&list));
+    collection.append(&chart_host);
+    collection.append(&results);
+    let library = adw::Clamp::builder()
+        .maximum_size(818)
+        .tightening_threshold(700)
+        .child(&collection)
+        .build();
 
     let panel = adw::ToolbarView::new();
     panel.add_top_bar(&header);
-    panel.set_content(Some(&collection));
-    let sync_status = label("Spaces and devices", "secondary");
-    sync_status.set_hexpand(true);
-    let devices = gtk::Box::new(Horizontal, 10);
-    devices.append(&gtk::Image::from_icon_name("network-workgroup-symbolic"));
-    devices.append(&sync_status);
-    let manage = gtk::Button::builder()
-        .action_name("win.spaces")
-        .tooltip_text("Spaces and devices (Ctrl+,)")
-        .child(&devices)
-        .hexpand(true)
-        .css_classes(["flat"])
-        .build();
-    let footer = gtk::Box::new(Horizontal, 4);
-    inset(&footer, 10, 10);
-    footer.append(&manage);
-    footer.append(&button(
-        "view-refresh-symbolic",
-        "Sync now (F5)",
-        "win.sync",
+    panel.set_content(Some(&library));
+    let sync_status = button(
+        "network-workgroup-symbolic",
+        "Spaces and devices (Ctrl+,)",
+        "win.spaces",
+    );
+    let footer = gtk::Box::new(Horizontal, 6);
+    footer.add_css_class("classic-status");
+    footer.append(&sync_status);
+    let push = gtk::Box::new(Horizontal, 0);
+    push.set_hexpand(true);
+    footer.append(&push);
+    footer.append(&command(
+        "Inbox",
+        "mail-unread-symbolic",
+        "win.inbox-review",
+        "flat",
+    ));
+    footer.append(&command(
+        "Spaced review",
+        "view-calendar-symbolic",
+        "win.spaced",
+        "flat",
     ));
     let routines = weekly::Routines::new();
-    let bottom = gtk::Box::new(Vertical, 0);
-    bottom.append(&routines.actions);
-    bottom.append(&footer);
-    panel.add_bottom_bar(&bottom);
+    panel.add_bottom_bar(&routines.actions);
+    panel.add_bottom_bar(&footer);
 
     let toolbar = adw::HeaderBar::new();
-    let heading = label("", "heading");
-    toolbar.set_title_widget(Some(&heading));
-    toolbar.pack_start(&button(
-        "sidebar-show-symbolic",
-        "Toggle sidebar (Ctrl+B)",
-        "win.sidebar",
-    ));
+    toolbar.add_css_class("classic-chrome");
+    toolbar.set_title_widget(Some(&label(TITLE, "title")));
+    let heading = label("", "classic-title");
     let panel_controls = details::Panel::new();
     toolbar.pack_start(&panel_controls.back);
-    let selection = gtk::Box::new(Horizontal, 6);
-    let copy = button(
-        "edit-copy-symbolic",
-        "Copy note link (Ctrl+Shift+C)",
-        "win.link",
-    );
-    selection.append(&copy);
-    let skip = gtk::Button::builder()
-        .label("Skip")
-        .tooltip_text("Skip this note for this pass")
-        .build();
-    let process = gtk::Button::builder()
-        .action_name("win.process")
-        .tooltip_text("Change Inbox status (Ctrl+Enter)")
-        .build();
-    selection.append(&skip);
-    selection.append(&process);
-    toolbar.pack_end(&selection);
-
     let editor = editor("Markdown body");
     let page = gtk::Box::new(Vertical, 0);
+    let doc = gtk::Box::new(Vertical, 12);
+    inset(&doc, 18, 20);
+    doc.append(&heading);
+    let metadata = label("", "secondary");
+    doc.append(&metadata);
+    let edit_tools = gtk::Box::new(Horizontal, 8);
+    let preview_modes = gtk::Box::new(Horizontal, 0);
+    preview_modes.add_css_class("memo-modes");
+    let write_tab = gtk::ToggleButton::with_label("Markdown");
+    let note_preview_tab = gtk::ToggleButton::with_label("Preview");
+    note_preview_tab.set_group(Some(&write_tab));
+    write_tab.set_active(true);
+    preview_modes.append(&write_tab);
+    preview_modes.append(&note_preview_tab);
+    edit_tools.append(&preview_modes);
+    let push = gtk::Box::new(Horizontal, 0);
+    push.set_hexpand(true);
+    edit_tools.append(&push);
+    edit_tools.append(&command(
+        "Insert link",
+        "insert-link-symbolic",
+        "win.insert-link",
+        "classic-outline",
+    ));
+    doc.append(&edit_tools);
+    let note_view = gtk::Stack::new();
+    note_view.add_named(&scroll(&editor), Some("markdown"));
+    let note_preview = gtk::Box::new(Vertical, 14);
+    inset(&note_preview, 18, 18);
+    note_view.add_named(&scroll(&note_preview), Some("preview"));
+    note_view.add_css_class("classic-panel");
+    doc.append(&note_view);
+    write_tab.connect_toggled(glib::clone!(
+        #[weak]
+        note_view,
+        move |tab| {
+            if tab.is_active() {
+                note_view.set_visible_child_name("markdown");
+            }
+        }
+    ));
     let clamp = adw::Clamp::builder()
-        .maximum_size(760)
-        .tightening_threshold(490)
-        .child(&editor)
+        .maximum_size(818)
+        .tightening_threshold(700)
+        .child(&doc)
         .build();
     page.append(&panel_controls.heading);
-    page.append(&scroll(&clamp));
+    page.append(&clamp);
     page.append(&panel_controls.related);
-    let metadata = label("", "secondary");
-    metadata.set_hexpand(true);
     let save_status = label("", "secondary");
     let recover = gtk::Button::builder()
         .label("Resolve…")
@@ -275,31 +581,22 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
         .visible(false)
         .build();
     let info = gtk::Box::new(Horizontal, 10);
-    info.append(&metadata);
+    info.set_halign(Align::End);
     info.append(&recover);
     info.append(&save_status);
     inset(&info, 20, 14);
     page.append(&info);
-    let empty_button = gtk::Button::builder()
-        .halign(Align::Center)
-        .css_classes(["pill", "suggested-action"])
-        .build();
-    let empty = adw::StatusPage::builder().child(&empty_button).build();
-    let stack = gtk::Stack::new();
-    stack.add_named(&empty, Some("empty"));
-    stack.add_named(&page, Some("memo"));
     let content = adw::ToolbarView::new();
     content.add_top_bar(&toolbar);
+    content.set_content(Some(&page));
+    let inbox = gtk::Box::new(Vertical, 0);
+    let pages = gtk::Stack::new();
+    pages.add_named(&panel, Some("library"));
+    pages.add_named(&content, Some("note"));
+    pages.add_named(&inbox, Some("inbox"));
+    pages.set_visible_child_name("library");
     let toasts = adw::ToastOverlay::new();
-    toasts.set_child(Some(&stack));
-    content.set_content(Some(&toasts));
-    let split = adw::OverlaySplitView::builder()
-        .sidebar(&panel)
-        .content(&content)
-        .min_sidebar_width(302.)
-        .max_sidebar_width(360.)
-        .sidebar_width_fraction(0.3)
-        .build();
+    toasts.set_child(Some(&pages));
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title(TITLE)
@@ -307,37 +604,77 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
         .default_height(720)
         .width_request(390)
         .height_request(370)
-        .content(&split)
+        .content(&toasts)
         .hide_on_close(true)
         .build();
-    let narrow = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 760sp").unwrap());
-    narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
-    narrow.add_setter(&skip, "label", Some(&"›".to_value()));
-    narrow.add_setter(&copy, "visible", Some(&false.to_value()));
-    narrow.add_setter(&toolbar, "show-title", Some(&false.to_value()));
+    let narrow = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 640sp").unwrap());
+    narrow.add_setter(&brand, "visible", Some(&false.to_value()));
+    narrow.add_setter(&find, "visible", Some(&false.to_value()));
+    narrow.add_setter(&narrow_find, "visible", Some(&true.to_value()));
+    narrow.connect_apply(glib::clone!(
+        #[weak]
+        header,
+        #[weak]
+        workspace_tabs,
+        #[weak]
+        panel,
+        move |_| {
+            header.set_title_widget(gtk::Widget::NONE);
+            panel.add_top_bar(&workspace_tabs);
+        }
+    ));
+    narrow.connect_unapply(glib::clone!(
+        #[weak]
+        header,
+        #[weak]
+        workspace_tabs,
+        #[weak]
+        panel,
+        move |_| {
+            panel.remove(&workspace_tabs);
+            header.set_title_widget(Some(&workspace_tabs));
+        }
+    ));
     window.add_breakpoint(narrow);
     (
         window,
         Layout {
-            split,
+            pages,
+            inbox,
             scope,
-            kind,
             routines,
             search,
             modes: tabs,
+            workspaces,
+            journal_picker,
+            entry_from,
+            entry_through,
+            journal_choices: RefCell::default(),
+            journal_filters,
+            mode_actions,
+            view_tabs,
             panel: panel_controls,
             list,
             editor,
             save_status,
             toasts,
-            skip,
             empty_button,
-            stack,
+            stack: results,
             empty,
-            selection,
-            process,
             heading,
-            summary,
+            filters,
+            search_open: Cell::default(),
+            task_tools,
+            task_date,
+            extra_task_views,
+            chart_host,
+            chart_toggle,
+            chart_open: Cell::new(true),
+            note_view,
+            note_preview,
+            note_preview_tab,
+            note_write_tab: write_tab,
+            workspace_title,
             sync_status,
             metadata,
             recover,
@@ -346,14 +683,35 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
     )
 }
 
-pub(super) const VIEWS: [(&str, &str); 6] = [
-    ("inbox", "Inbox"),
-    ("execute", "Execute"),
+pub(super) const VIEWS: [(&str, &str); 9] = [
+    ("memos", "Memos"),
+    ("execute", "Do"),
     ("plan", "Plan"),
-    ("review", "Review"),
-    ("all", "All"),
+    ("review", "GTD review"),
     ("trash", "Trash"),
+    ("work", "All tasks"),
+    ("journals", "Journals"),
+    ("timeline", "Entries"),
+    ("recurrences", "Series"),
 ];
+
+pub(super) fn workspace(view: &str) -> usize {
+    match view {
+        "execute" | "plan" | "review" | "work" | "recurrences" => 1,
+        "journals" | "timeline" => 2,
+        _ => 0,
+    }
+}
+
+pub(super) fn do_group(note: &Value) -> usize {
+    if note["kind"] == "project" {
+        1
+    } else if note["scheduled-on"].is_string() || note["due-on"].is_string() {
+        0
+    } else {
+        2
+    }
+}
 
 impl Layout {
     pub fn view(&self) -> &'static str {
@@ -367,6 +725,45 @@ impl Layout {
         }
     }
 
+    pub fn update_mode(&self) {
+        let mode = workspace(self.view());
+        self.workspaces[mode].set_active(true);
+        self.workspace_title.set_label(match self.view() {
+            "trash" => "Trash",
+            "review" => "GTD review",
+            _ => ["Memos", "Tasks", "Journals"][mode],
+        });
+        self.task_date.set_visible(mode == 1);
+        self.task_date
+            .set_label(&Local::now().format("%A, %B %-d").to_string());
+        self.task_tools.set_visible(mode == 1);
+        self.extra_task_views
+            .set_tooltip_text(Some(match self.view() {
+                "work" => "More task views · All tasks",
+                "recurrences" => "More task views · Series",
+                "review" => "More task views · GTD review",
+                _ => "More task views",
+            }));
+        self.view_tabs.set_visible(mode != 0);
+        self.filters.set_visible(
+            mode == 0
+                || self.search_open.get()
+                || !self.search.text().is_empty()
+                || self.scope.selected() != 0,
+        );
+        self.journal_filters.set_visible(self.view() == "timeline");
+        for (i, row) in self.mode_actions.iter().enumerate() {
+            row.set_visible(i == mode);
+        }
+        for ((view, _), button) in VIEWS.iter().zip(&self.modes) {
+            button.set_visible(match mode {
+                1 => matches!(*view, "execute" | "plan"),
+                2 => matches!(*view, "journals" | "timeline"),
+                _ => false,
+            });
+        }
+    }
+
     pub fn update_spaces(&self, previous: &Value, status: &Value) {
         let all = spaces(status);
         let old = spaces(previous);
@@ -376,6 +773,7 @@ impl Layout {
                 .zip(old)
                 .any(|(a, b)| a["id"] != b["id"] || a["name"] != b["name"]);
         if changed {
+            self.rendered_view.set("");
             let selected_id = self
                 .scope
                 .selected()
@@ -401,119 +799,193 @@ impl Layout {
             failed |= peer["error"].as_str().is_some_and(|s| !s.is_empty());
         }
         self.sync_status
-            .set_label(&match status["network"].as_str() {
+            .set_tooltip_text(Some(&match status["network"].as_str() {
                 Some("starting") => "Starting sync…".to_string(),
                 Some("ready") if failed => "Sync needs attention".into(),
                 Some("ready") if !has_peer => "Spaces and devices".into(),
                 Some("ready") if latest == 0 => "Waiting for first sync".into(),
                 Some("ready") => format!("Last sync {}", timestamp(&json!(latest))),
                 _ => "Sync unavailable".into(),
-            });
+            }));
     }
 
-    pub fn render_rows(&self, core: &Core, status: &Value, notes: &[Value]) {
+    pub fn render_rows(&self, ui: &Rc<Workspace>, status: &Value, notes: &[Value]) {
         self.rendered_view.set(self.view());
         self.list.remove_all();
+        let view = self.view();
         let sections = notes
             .iter()
-            .map(|note| note["section"].as_str().map(str::to_owned))
+            .map(|note| {
+                if view == "execute" {
+                    Some(
+                        ["Due & scheduled", "Actionable projects", "Standalone tasks"]
+                            [do_group(note)]
+                        .to_owned(),
+                    )
+                } else if view == "timeline" {
+                    Some("Entries".to_owned())
+                } else {
+                    note["section"].as_str().map(str::to_owned)
+                }
+            })
             .collect::<Vec<_>>();
+        let row_sections = sections.clone();
         self.list.set_header_func(move |row, previous| {
-            let section =
-                |r: &gtk::ListBoxRow| sections.get(r.index() as usize).and_then(Option::as_deref);
+            let section = |r: &gtk::ListBoxRow| {
+                row_sections
+                    .get(r.index() as usize)
+                    .and_then(Option::as_deref)
+            };
             if let Some(name) = section(row)
                 && previous.and_then(section) != Some(name)
             {
-                let title = label(name, "heading");
-                title.add_css_class("accent");
-                inset(&title, 12, 8);
-                row.set_header(Some(&title));
+                row.set_header(Some(&label(name, "classic-section")));
             } else {
                 row.set_header(gtk::Widget::NONE);
             }
         });
-        for note in notes {
-            let col = gtk::Box::new(Vertical, 4);
-            let subject = note["title"]
-                .as_str()
-                .filter(|t| !t.trim().is_empty())
-                .unwrap_or("Untitled");
-            let line = gtk::Box::new(Horizontal, 6);
-            let icon = match note["kind"].as_str() {
-                Some("task") if note["completed"] == true => "emblem-ok-symbolic",
-                Some("task") => "checkbox-symbolic",
-                Some("project") => "folder-symbolic",
-                Some("series") => "media-playlist-repeat-symbolic",
-                Some("journal") => "accessories-text-editor-symbolic",
-                Some("entry") => "x-office-calendar-symbolic",
-                _ => "text-x-generic-symbolic",
+        for (index, note) in notes.iter().enumerate() {
+            let row = gtk::ListBoxRow::new();
+            let starts_group = index == 0 || sections[index - 1] != sections[index];
+            let ends_group = index + 1 == notes.len() || sections[index + 1] != sections[index];
+            if starts_group {
+                row.add_css_class("group-start");
+            }
+            if ends_group {
+                row.add_css_class("group-end");
+            }
+            let line = gtk::Box::new(Horizontal, 10);
+            let col = gtk::Box::new(Vertical, 3);
+            col.set_hexpand(true);
+            line.append(&col);
+            let subject = details::title(note);
+            col.append(&label(subject, "classic-row-title"));
+            let summary = details::summary(&ui.core, note);
+            let space = space_name(status, &note["space"]);
+            let dated_task = note["kind"] == "task" && view == "execute";
+            let detail = if note["kind"] == "memo" {
+                note["body"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .lines()
+                    .skip(1)
+                    .map(str::trim)
+                    .find(|s| !s.is_empty())
+                    .unwrap_or(space)
+                    .to_owned()
+            } else if dated_task || summary.is_empty() {
+                space.to_owned()
+            } else {
+                summary
             };
-            let kind = gtk::Image::from_icon_name(icon);
-            kind.add_css_class("accent");
-            line.append(&kind);
-            line.append(&label(subject, "heading"));
-            col.append(&line);
-            let preview = note["body"]
-                .as_str()
-                .unwrap_or_default()
-                .lines()
-                .skip(1)
-                .map(str::trim)
-                .find(|s| !s.is_empty());
-            let summary = details::summary(core, note);
-            if !summary.is_empty() {
-                col.append(&label(&summary, "memo-preview"));
-            } else if let Some(preview) = preview {
-                col.append(&label(preview, "memo-preview"));
+            col.append(&label(&detail, "secondary"));
+            if dated_task {
+                let toggle = gtk::CheckButton::new();
+                toggle.update_property(&[gtk::accessible::Property::Label("Complete task")]);
+                toggle.set_tooltip_text(Some("Complete task"));
+                let note = note.clone();
+                toggle.connect_toggled(glib::clone!(
+                    #[weak]
+                    ui,
+                    move |toggle| {
+                        if !toggle.is_active() {
+                            return;
+                        }
+                        let note = note.clone();
+                        glib::idle_add_local_once(glib::clone!(
+                            #[weak]
+                            ui,
+                            #[weak]
+                            toggle,
+                            move || {
+                                if ui.layout.pages.visible_child_name().as_deref()
+                                    != Some("library")
+                                {
+                                    toggle.set_active(false);
+                                    return;
+                                }
+                                if note["series"].is_string() {
+                                    toggle.set_active(false);
+                                    weekly::finish(&ui, &note, false);
+                                } else if ui
+                                    .request(
+                                        json!({"op":"update","id":note["id"],"completed":true}),
+                                    )
+                                    .is_some()
+                                {
+                                    ui.refresh(true);
+                                } else {
+                                    toggle.set_active(false);
+                                }
+                            }
+                        ));
+                    }
+                ));
+                line.prepend(&toggle);
             }
-            let row = gtk::Box::new(Horizontal, 6);
-            if note["inbox"] == true && self.view() == "all" {
-                let icon = gtk::Image::from_icon_name("mail-unread-symbolic");
-                icon.add_css_class("accent");
-                icon.set_tooltip_text(Some("In Inbox"));
-                row.append(&icon);
+            if let Some(date) = note["due-on"].as_str().filter(|_| dated_task) {
+                let today = Local::now().date_naive();
+                let day = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok();
+                let due = match day {
+                    Some(d) if d == today => "Due today".to_owned(),
+                    Some(d) => format!("Due {}", d.format("%b %-d")),
+                    None => format!("Due {date}"),
+                };
+                let caption = label(&due, "secondary");
+                caption.set_valign(Align::Center);
+                if day.is_some_and(|d| d <= today) {
+                    caption.add_css_class("classic-due");
+                }
+                line.append(&caption);
+            } else if let Some(date) = note["scheduled-on"].as_str().filter(|_| dated_task) {
+                let date = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
+                    .map(|d| d.format("%b %-d").to_string())
+                    .unwrap_or_else(|_| date.to_owned());
+                line.append(&label(&date, "secondary"));
+            } else {
+                if let Some(date) = note["entry-on"].as_str() {
+                    line.append(&label(date, "secondary"));
+                } else if note["kind"] == "memo" {
+                    line.append(&label(&timestamp(&note["modified"]), "secondary"));
+                }
+                line.append(&gtk::Image::from_icon_name("go-next-symbolic"));
             }
-            let space = label(space_name(status, &note["space"]), "secondary");
-            space.set_hexpand(true);
-            row.append(&space);
-            row.append(&label(&timestamp(&note["modified"]), "secondary"));
-            col.append(&row);
-            self.list.append(&col);
+            row.set_child(Some(&line));
+            self.list.append(&row);
         }
     }
 
-    pub fn display(&self, status: &Value, note: &Value, index: usize, count: usize, skipped: bool) {
+    pub fn display(&self, status: &Value, note: &Value, index: Option<usize>, count: usize) {
         let view = self.view();
-        let inbox = view == "inbox";
-        let title = match view {
-            "execute" => "Ready to do",
-            "plan" => "To plan",
-            "review" => "To review",
-            "inbox" => "To process",
-            "trash" => "Trash",
-            _ => "All notes",
-        };
-        self.summary.set_label(&format!("{title}   ·   {count}"));
-        self.selection.set_visible(!note.is_null());
-        if note.is_null() {
-            self.heading.set_label("");
-            let (icon, title, detail, button) = if skipped {
+        self.list.select_row(
+            index
+                .and_then(|index| self.list.row_at_index(index as i32))
+                .as_ref(),
+        );
+        if !note.is_null() {
+            self.heading.set_label(details::title(note));
+            self.save_status.set_label("Saved");
+            let words = note["body"]
+                .as_str()
+                .unwrap_or_default()
+                .split_whitespace()
+                .count();
+            self.metadata.set_label(&format!(
+                "{}    ·    Edited {}    ·    {words} {}",
+                space_name(status, &note["space"]),
+                timestamp(&note["modified"]),
+                if words == 1 { "word" } else { "words" }
+            ));
+        }
+        if count == 0 {
+            let (title, detail, button) = if !self.search.text().is_empty() {
                 (
-                    "emblem-ok-symbolic",
-                    "End of this pass",
-                    "Skipped notes are still in your Inbox.",
-                    "Review skipped",
-                )
-            } else if !self.search.text().is_empty() {
-                (
-                    "edit-find-symbolic",
                     "No matching notes",
                     "Try different words or change the space.",
                     "Clear search",
                 )
             } else if view == "execute" {
                 (
-                    "emblem-ok-symbolic",
                     "Nothing to do now",
                     "Check Plan for projects that need a next action.",
                     "Open Plan",
@@ -525,63 +997,30 @@ impl Layout {
                     _ => "Nothing to plan",
                 };
                 (
-                    "emblem-ok-symbolic",
                     message,
                     "Browse your notes or capture a new idea.",
-                    "All notes",
-                )
-            } else if inbox {
-                (
-                    "mail-read-symbolic",
-                    "Inbox is clear",
-                    "Capture a thought now and sort it out later.",
-                    "Quick capture",
+                    if view == "trash" {
+                        "Memos"
+                    } else {
+                        "All tasks"
+                    },
                 )
             } else {
-                (
-                    "folder-documents-symbolic",
-                    "No notes here",
-                    "Quick capture saves to your default space.",
-                    "Quick capture",
-                )
+                let (title, button) = match view {
+                    "memos" => ("No memos here", "New memo"),
+                    "journals" => ("No journals here", "New journal"),
+                    "timeline" => ("No matching entries", "New entry"),
+                    "recurrences" => ("No recurring series", "New series"),
+                    _ => ("No tasks here", "New work"),
+                };
+                (title, "", button)
             };
-            self.empty.set_icon_name(Some(icon));
             self.empty.set_title(title);
             self.empty.set_description(Some(detail));
             self.empty_button.set_label(button);
             self.stack.set_visible_child_name("empty");
         } else {
-            self.list
-                .select_row(self.list.row_at_index(index as i32).as_ref());
-            self.heading.set_label(space_name(status, &note["space"]));
-            self.process.set_visible(view != "trash");
-            self.process.set_label(if note["inbox"] == true {
-                if note["kind"] == "memo" {
-                    "Keep memo"
-                } else {
-                    "Process"
-                }
-            } else {
-                "To Inbox"
-            });
-            if note["inbox"] == true {
-                self.process.add_css_class("suggested-action");
-            } else {
-                self.process.remove_css_class("suggested-action");
-            }
-            self.skip.set_visible(inbox);
-            self.save_status.set_label("Saved");
-            let words = note["body"]
-                .as_str()
-                .unwrap_or_default()
-                .split_whitespace()
-                .count();
-            self.metadata.set_label(&format!(
-                "Edited {}    ·    {words} {}",
-                timestamp(&note["modified"]),
-                if words == 1 { "word" } else { "words" }
-            ));
-            self.stack.set_visible_child_name("memo");
+            self.stack.set_visible_child_name("results");
         }
     }
 }

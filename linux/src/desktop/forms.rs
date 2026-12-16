@@ -141,7 +141,11 @@ pub(super) fn note_option(ui: &Workspace, n: &Value) -> (Value, String) {
 }
 
 pub(super) fn create(ui: &Rc<Workspace>) {
-    new_note(ui, None);
+    if layout::workspace(ui.layout.view()) == 2 {
+        journal::configure(ui, None);
+    } else {
+        new_note(ui, None);
+    }
 }
 
 pub(super) fn add_task(ui: &Rc<Workspace>) {
@@ -157,11 +161,9 @@ fn new_note(ui: &Rc<Workspace>, project: Option<Value>) {
     }
     let body = gtk::Box::new(Vertical, 12);
     let fields = group(&body);
-    let kind = if project.is_none() {
-        Some(choices(&fields, "Kind", &["Memo", "Task", "Project"], 0))
-    } else {
-        None
-    };
+    let work = layout::workspace(ui.layout.view()) == 1;
+    let kind =
+        (project.is_none() && work).then(|| choices(&fields, "Kind", &["Task", "Project"], 0));
     let status = ui.status.borrow();
     let context = match &project {
         Some(note) => format!("In {}", details::title(note)),
@@ -175,14 +177,21 @@ fn new_note(ui: &Rc<Workspace>, project: Option<Value>) {
     fields.add(&entry);
     let title = if project.is_some() {
         "Add task"
+    } else if work {
+        "New work"
     } else {
-        "New note"
+        "New memo"
     };
     let focus = entry.clone();
     present(ui, title, "Create", &body, move |ui| {
-        let kind = kind.as_ref().map_or("task", |k| {
-            ["memo", "task", "project"][k.selected() as usize]
-        });
+        let default_kind = if project.is_some() || work {
+            "task"
+        } else {
+            "memo"
+        };
+        let kind = kind
+            .as_ref()
+            .map_or(default_kind, |k| ["task", "project"][k.selected() as usize]);
         let text = entry.text();
         let mut request = json!({"op":"create","kind":kind,"body":text.trim()});
         if let Some(parent) = &project {
@@ -277,24 +286,28 @@ pub(super) fn link(ui: &Rc<Workspace>) {
         if ui.current.borrow()["id"] != source["id"] {
             return Err("The selected note changed".into());
         }
-        let id = target.value();
-        let note = all.iter().find(|n| n["id"] == id).ok_or("Choose a note")?;
+        let target = target.value();
+        let id = target.as_str().ok_or("Choose a note")?;
         let buffer = ui.layout.editor.buffer();
+        buffer.begin_user_action();
         let label = if let Some((mut start, mut end)) = buffer.selection_bounds() {
             let text = buffer.text(&start, &end, true).to_string();
             buffer.delete(&mut start, &mut end);
             text
         } else {
-            details::title(note).to_owned()
+            String::new()
         };
-        let label = label
-            .replace('\\', "\\\\")
-            .replace('[', "\\[")
-            .replace(']', "\\]");
-        buffer.insert_at_cursor(&format!(
-            "[{label}](commonplace:note/{})",
-            id.as_str().unwrap_or_default()
-        ));
+        let link = if label.trim().is_empty() {
+            format!("[[{id}]]")
+        } else {
+            let label = label
+                .replace('\\', "\\\\")
+                .replace('[', "\\[")
+                .replace(']', "\\]");
+            format!("[{label}](commonplace:note/{id})")
+        };
+        buffer.insert_at_cursor(&link);
+        buffer.end_user_action();
         ui.save();
         ui.refresh(true);
         Ok(())

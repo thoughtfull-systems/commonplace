@@ -14,6 +14,8 @@ The following examples show request → response shapes, including optional fiel
 - `{"op":"get","id":"id"}` → Note
 - `{"op":"edit","id":"id","body":"abc","expected":"version"}` → Note (expected optional, guards against lost edits)
 - `{"op":"process","id":"id","inbox":false}` → Note (true requeues)
+- `{"op":"triage","id":"id","expected":"version","body":"abc","decision":"keep"}` → Note. In Inbox, apply a guarded edit and one decision in a single write. Decisions are `keep`, `task`, `project`, `trash`, and `skip`. Skip retains the Inbox flag. The body is optional.
+- `{"op":"markdown","body":"abc"}` → A read-only preview with `blocks`, rendered PNG `drawings`, and linked note `titles`.
 - `{"op":"status"}` → `{"default":"id","device":"public key","spaces":[{"id":"id","name":"Personal","peers":[{"device":"public key","synced":0,"error":""}]}],"network":"ready","generation":0}` (network also "starting" or an error message, synced 0 if never; generation increments on local data changes and remote merges. Poll status to refresh.)
 - `{"op":"create_space","name":"Work"}` → `{"id":"id","name":"Work"}`
 - `{"op":"default","space":"id"}` → `{"ok":true}`
@@ -47,7 +49,7 @@ Tasks and projects have a `status` of `active`, `someday` or `maybe`, optional `
 
 The `links` array gives the unique targets in Markdown order. The core recognizes `[[ID]]`, `[[ID|label]]`, `[label](commonplace:note/ID)`, bare note URIs and embeds. Inline and fenced code do not create links. Typed prerequisites and project membership have separate fields.
 
-On `list`, choose a `view` of `all` (default), `inbox`, `execute`, `plan`, `review` or `trash`. All excludes Trash but includes archived notes. Filter by `kind`, `project`, `series`, `journal`, `linked-from` or `backlinks` in addition to the ordinary space and text filters. A project filter returns tasks in project order. Plan and Review rows include a `section` label. An optional `today` date controls date comparisons and the date recorded when completing work.
+On `list`, choose a `view` of `all` (default), `inbox`, `execute`, `plan`, `review` or `trash`. All excludes Trash but includes archived notes. Filter by `kind`, `kinds` (an array), `project`, `series`, `journal`, `linked-from` or `backlinks` in addition to the ordinary space and text filters. A project filter returns tasks in project order. Filter journal entries by inclusive `entry-from` and `entry-through` dates. Plan and Review rows include a `section` label. An optional `today` date controls date comparisons and the date recorded when completing work.
 
 ## Editing from scripts
 

@@ -1,15 +1,103 @@
-.memos { background-color: transparent; padding: 4px 10px 12px; }
-.memo-search { background-color: var(--view-bg-color); box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 12%, transparent); }
-.memo-modes > button:checked { background-color: var(--accent-bg-color); color: var(--accent-fg-color); }
-.memos > row { border-radius: 10px; margin: 2px 0; padding: 11px 12px; }
-.memos > row:selected { background-color: color-mix(in srgb, var(--accent-bg-color) 14%, transparent); color: var(--window-fg-color); }
-.memos > row:selected .heading { color: var(--accent-color); }
-.secondary { font-size: 0.88em; opacity: 0.69; }
-.memo-preview { opacity: 0.84; font-size: 0.95em; }
+.classic-chrome {
+  min-height: 58px;
+  background: var(--cp-chrome);
+  border-bottom: 1px solid var(--cp-line);
+}
+.classic-brand { font-weight: 700; }
+.brand-mark {
+  min-width: 28px;
+  min-height: 28px;
+  border-radius: 7px;
+  background: var(--accent-bg-color);
+  color: var(--accent-fg-color);
+  font: 600 20px serif;
+}
+.classic-title { font-size: 30px; font-weight: 700; }
+.classic-caption { color: var(--cp-muted); }
+.classic-section { font-size: 16px; font-weight: 700; padding: 16px 0 6px; }
+.classic-row-title { font-size: 14px; font-weight: 650; }
+.secondary { font-size: 0.88em; color: var(--cp-muted); }
+.classic-button { border-radius: 8px; min-height: 32px; padding: 1px 10px; }
+.classic-outline {
+  background: var(--cp-surface);
+  border: 1px solid var(--cp-line);
+  border-radius: 8px;
+  box-shadow: none;
+}
+.classic-outline:hover { background: var(--cp-selected); color: var(--cp-selected-fg); }
+.classic-button.suggested-action {
+  background: var(--accent-bg-color);
+  color: var(--accent-fg-color);
+}
+.classic-button.suggested-action:hover { background: color-mix(in srgb, var(--accent-bg-color) 88%, var(--window-fg-color)); }
+.classic-danger { color: var(--cp-warn); }
+.classic-due { background: var(--cp-warn-bg); color: var(--cp-warn); border-radius: 5px; padding: 3px 7px; }
+.classic-status { min-height: 44px; padding: 0 12px; background: var(--cp-chrome); border-top: 1px solid var(--cp-line); }
+.memo-search { background: var(--cp-field); border: 1px solid var(--cp-line); border-radius: 8px; box-shadow: none; }
+.workspace-tabs { padding: 2px 4px; }
+.workspace-tabs > button { margin: 3px 2px; padding: 4px 10px; border-radius: 8px; color: var(--cp-muted); }
+.workspace-tabs > button:checked { background: var(--cp-selected); color: var(--cp-selected-fg); }
+.memo-modes { padding: 3px; border-radius: 9px; background: var(--cp-chrome); }
+.memo-modes > button {
+  min-width: 22px;
+  min-height: 27px;
+  padding: 0 10px;
+  border-radius: 7px;
+  color: var(--cp-muted);
+  background: transparent;
+}
+.memo-modes > button:checked { background: var(--cp-surface); color: var(--window-fg-color); }
+.memos { background: transparent; padding-bottom: 8px; }
+.memos > row {
+  min-height: 38px;
+  padding: 7px 12px;
+  background: var(--cp-surface);
+  border: 1px solid var(--cp-line);
+  border-bottom-width: 0;
+}
+.memos > row.group-start { border-radius: 11px 11px 0 0; }
+.memos > row.group-end { border-bottom-width: 1px; border-radius: 0 0 11px 11px; }
+.memos > row.group-start.group-end { border-radius: 11px; }
+.memos > row:hover, .memos > row:selected { background: var(--cp-selected); color: var(--cp-selected-fg); }
+.memos > row checkbutton check { border-color: var(--cp-muted); }
+.classic-panel, .classic-chart {
+  background: var(--cp-surface);
+  border: 1px solid var(--cp-line);
+  border-radius: 11px;
+}
+.classic-chart { padding: 13px; }
+.inbox-title {
+  background: transparent;
+  border-radius: 6px;
+  box-shadow: none;
+  padding: 0;
+  color: var(--window-fg-color);
+  font-size: 30px;
+  font-weight: 700;
+}
+.inbox-title-toggle { min-height: 0; padding: 0; border: 0; }
+.inbox-editor { background: var(--cp-surface); border: 1px solid var(--cp-line); border-radius: 8px; }
+.inbox-progress trough { background: var(--cp-line); min-height: 4px; border: 0; }
+.inbox-progress progress { background: var(--accent-bg-color); min-height: 4px; border: 0; }
+.inbox-footer { border-top: 1px solid var(--cp-line); padding-top: 10px; }
+.inbox-footer flowboxchild { padding: 0; }
 textview.memo-text, textview.memo-text text { background-color: transparent; color: var(--window-fg-color); }
 textview.memo-text { font-size: 1.13em; }
 statuspage image { color: var(--accent-color); }
-.memo-modes > button { min-width: 0; padding: 4px 5px; font-size: 0.91em; }
-.note-tools { border-bottom: 1px solid var(--border-color); padding: 6px 15px; }
-.related-notes { border-top: 1px solid var(--border-color); padding: 10px 18px 0; }
+.note-tools { border-bottom: 1px solid var(--cp-line); padding: 6px 15px; }
+.related-notes { border-top: 1px solid var(--cp-line); padding: 10px 18px 0; }
 .related-notes button { padding: 3px 6px; }
+
+.preview-code, .preview-cell {
+  padding: 8px;
+  background-color: alpha(currentColor, 0.07);
+  border-radius: 4px;
+}
+.preview-quote {
+  padding-left: 12px;
+  border-left: 3px solid alpha(currentColor, 0.24);
+}
+.preview-drawing {
+  background-color: #fffaf2;
+  border-radius: 4px;
+}

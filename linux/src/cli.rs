@@ -6,7 +6,7 @@ use std::io::{self, Read};
 
 const HELP: &str = r#"Commonplace   ·   Offline notes, tasks, projects and journals
 
-  commonplace                         Open Inbox
+  commonplace                         Open the main window
   commonplace capture                 Open Quick Capture
   commonplace capture TEXT|-          Save a memo and print its URI (- reads stdin)
   commonplace inbox [QUERY]           List unprocessed notes

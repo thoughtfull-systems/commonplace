@@ -40,30 +40,30 @@ Production uses `systems.thoughtfull.commonplace.next` and can run alongside Com
 
 - Open **Commonplace Dev** and tap **Capture**. You can also share plain text from another app, long-press the launcher icon for **Quick capture**, or add its tile from the Quick Settings editor.
 - **Save memo** writes to the device's default space even if you were browsing another space. This works offline. The first line supplies the title.
-- **Inbox** shows one queued note at a time. **Skip** leaves it queued for later. **Keep memo** or **Process** clears the flag. **Make task** and **Make project** also clear it and open the converted note.
-- **New** creates a memo, task, project, recurring task or journal directly in the device’s default space, outside Inbox. In a project, **Add task** creates the task in the project’s space.
-- **All** searches across kinds. Use the **All notes** menu to filter by note kind or see Trash. Markdown edits autosave. If a peer changed the body while you were typing, use **Save a copy in Inbox** to keep your draft.
+- Tap **Inbox** in the bottom tab bar for a full-screen pass through the queue, one note at a time. Keep, convert, trash, or skip it to advance. **Exit** saves changes to the current item, leaves it queued, and returns to your workspace.
+- **Memos → New memo** and **Tasks → New work** create notes outside Inbox in the capture default. In a project, **Add task** creates the task in the project’s space.
+- Memos autosave Markdown. Choose **Preview** for rendered formatting, list tables, math, and Mermaid. Enter continues Markdown lists, including inside a list table. If a peer changed the note while you were typing, **Save a copy in Inbox** preserves the draft. **More → Trash** opens trashed notes.
 
 ## Work from a project
 
 1. Open a task and use **Edit details** to select a project in its space. A task with no project stands alone. Open a project to check off tasks, add another step, or use **Move** next to a task to reorder it.
 2. Set a schedule, deadline or list in **Edit details**. The phone’s local calendar determines today. The project and each task keep independent dates and lists.
 3. Under **Waiting for**, choose **Something** for a reason such as “Delivery”, or **A task** for one prerequisite. Choose **None** to clear a wait. Completing the prerequisite lifts the block automatically.
-4. **Execute** shows available projects and standalone tasks. A project task gets an individual row when its own schedule or deadline brings it into view. Check the box next to a row to complete it.
+4. **Tasks → Do** shows available projects and standalone tasks. A project task gets an individual row when its own schedule or deadline brings it into view. Check the box next to a row to complete it.
 5. **Plan** shows the notes set aside with **Actions → Add to Plan** and active projects without a next action. Completing a project’s last task leaves the project open. Complete the project separately or give it another task.
-6. **Review** groups open projects, waiting items, dates and deadlines, Someday, Maybe and work completed over the last seven days.
+6. **Tasks → Views → GTD review** groups open projects, waiting items, dates and deadlines, Someday, Maybe and work completed over the last seven days.
 
 ## Link and move notes
 
-In the editor, select text and tap **Insert link** to use the selection as a Markdown link label. Without a selection, the target’s title becomes the label. Follow **Links** or **Backlinks** below the body, then use Android Back to return. **Copy link** puts the stable note URI on the clipboard.
+In the editor, select text and tap **Insert link** to use the selection as a Markdown link label. Without a selection, the editor inserts a wikilink whose preview uses the target’s current title. Follow **Links** or **Backlinks** below the body, then use Android Back to return. **Copy link** puts the stable note URI on the clipboard.
 
 **Actions** lets you convert a memo to a task or project, promote a task to a project, or return a note to Inbox. Conversions preserve the ID, body and referring links. **Move to space** preserves those links too. Moving a project takes all its tasks along. To move a task separately, first clear its project under **Edit details**. A device missing the destination space will show the link as unavailable.
 
-**Make a copy** gives the new note a separate ID. Copying a project starts its copied tasks incomplete. Archived notes stay searchable in **All**. To restore a trashed note, select **All → All notes → Trash**. Archiving and trashing a project also affect its tasks.
+**Make a copy** gives the new note a separate ID. Copying a project starts its copied tasks incomplete. Archived notes stay searchable in **All**. To restore a trashed note, select **More → Trash**. Archiving and trashing a project also affect its tasks.
 
 ## Recurring work
 
-Choose **New → Recurring task** or use **Add task** in a project and change the kind to **Recurring task**. Write the template, choose the first cycle and repeat interval, then check the preview. **Keep** preserves each missed task, **Jump** resumes on the next matching date, and **Interval** counts from completion or skip.
+Choose **Tasks → New work → Recurring task** or use **Add task** in a project and change the kind to **Recurring task**. Write the template, choose the first cycle and repeat interval, then check the preview. **Keep** preserves each missed task, **Jump** resumes on the next matching date, and **Interval** counts from completion or skip.
 
 The first task exists immediately. Leave both offsets blank for an undated task. To wait until the cycle date, set **Scheduled** to `0`. Negative numbers bring dates forward. A payment scheduled two days before the deadline uses `-2` for **Scheduled** and `0` for **Due**.
 
@@ -75,12 +75,12 @@ Open **Journals → New journal**. Add reflection questions for Markdown heading
 
 - Open a journal and tap **New entry** to write at any time. Tap the date to backdate it. Unanswered questions may be left blank. An entry goes straight into its journal’s space.
 - **Journals** shows pending prompts. Answer, snooze for 15 minutes or skip. **Notify on this device** enables Android notifications for this device only. WorkManager checks roughly every 15 minutes even offline, and Android can delay checks to save power. The app also checks while open.
-- Use the **Journals** dropdown to switch to **Timeline** across journals. Inside one journal, **Daily chart** shows the most recent 14 recorded days. Numeric measurements use daily means. For choices and yes/no, select an answer to see daily counts.
+- The **Journals** tab opens in **Entries**, where you can filter the timeline by journal and date. Select a journal to see its chart above the entries. Numeric measurements use daily means. For choices and yes/no, select an answer to see daily counts.
 - **Questions & prompts** edits the journal for future entries. Older entries preserve their question labels and choices. Use **Edit answers and date** on an entry to change its values.
 
 ## Spaced review
 
-Choose **More → Spaced review** or **Start a spaced review** in the GTD Review tab. Filter by text, kind, space, project or the notes linked from a particular note. Give the filter a name and tap **Save filter** to reuse it on this device. Scheduled, due and recurring tasks are excluded by default. The queue starts with the oldest due group and mixes new notes into today’s group.
+Choose **More → Spaced review**. Filter by text, kind, space, project or the notes linked from a particular note. Give the filter a name and tap **Save filter** to reuse it on this device. Scheduled, due and recurring tasks are excluded by default. The queue starts with the oldest due group and mixes new notes into today’s group.
 
 Edit Markdown while reviewing. In **Writing**, choose **Fruitful** to revisit sooner or **Unfruitful** for later. In **Learning**, choose **Easy** for later or **Hard** for sooner. Both update the same schedule. **Skip** leaves the schedule alone for this session. **Stop** saves your current edit and ends the session without a rating. On an individual note, use **Actions → Review history** or suspend and resume review.
 

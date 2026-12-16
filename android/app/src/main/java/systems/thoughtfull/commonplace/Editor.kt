@@ -13,6 +13,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.input.key.*
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
@@ -23,9 +24,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 fun TextFieldValue.withLink(target: Note): TextFieldValue {
-    val name = text.substring(selection.min, selection.max).ifBlank { target.displayTitle }
-        .replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
-    val link = "[$name](${target.uri})"
+    val selected = text.substring(selection.min, selection.max)
+    val link = if (selected.isBlank()) "[[${target.id}]]" else {
+        val label = selected.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
+        "[$label](${target.uri})"
+    }
     return TextFieldValue(text.replaceRange(selection.min, selection.max, link),
         TextRange(selection.min + link.length))
 }
@@ -41,6 +44,7 @@ fun Editor(library: Library, id: String, status: Status, open: (String) -> Unit,
     var draft by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
     var baseVersion by rememberSaveable { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf(false) }
+    var previewing by rememberSaveable { mutableStateOf(false) }
     var dialog by rememberSaveable { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
@@ -108,7 +112,11 @@ fun Editor(library: Library, id: String, status: Status, open: (String) -> Unit,
     BackHandler { close() }
 
     val current = note
-    Heading(current?.kind?.caption() ?: "Note") {
+    ClassicChrome {
+        TextButton(onClick = ::close, enabled = !action.busy) {
+            Text(if (current?.kind == "memo") "‹  Memos" else "‹  Back")
+        }
+        Spacer(Modifier.weight(1f))
         if (current != null && !current.trashed) Box {
             TextButton(enabled = !action.busy, onClick = { menu = true }) { Text("Actions  ▾") }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -141,7 +149,6 @@ fun Editor(library: Library, id: String, status: Status, open: (String) -> Unit,
                 option("Move to Trash") { dialog = "trash" }
             }
         }
-        TextButton(onClick = ::close, enabled = !action.busy) { Text("Done") }
     }
     ActionStatus(action)
     error?.let { Failure(it) { if (current == null) close() else error = null } }
@@ -153,6 +160,7 @@ fun Editor(library: Library, id: String, status: Status, open: (String) -> Unit,
     } else {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)) {
             item {
+                WorkspaceTitle(current.displayTitle, Modifier.padding(top = 7.dp, bottom = 9.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Label(status.spaceName(current.space) + if (current.inbox) "  ·  Inbox" else "", Modifier.weight(1f))
                     Label(if (dirty) "Unsaved changes" else "Saved on device")
@@ -185,8 +193,35 @@ fun Editor(library: Library, id: String, status: Status, open: (String) -> Unit,
                 }
             }
             item {
-                OutlinedTextField(
-                    draft, { draft = it }, Modifier.fillMaxWidth().padding(top = 8.dp),
+                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ClassicSegment(listOf("Markdown", "Preview"), if (previewing) "Preview" else "Markdown") {
+                        previewing = it == "Preview"
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (!current.trashed) ClassicButton("Insert link") { dialog = "link" }
+                }
+                if (previewing) {
+                    MarkdownPreview(library,
+                        if (current.kind == "memo") draft.text.substringAfter('\n', "") else draft.text,
+                        Modifier.fillMaxWidth().height(345.dp).classicPanel().padding(2.dp),
+                        open = ::navigate)
+                } else OutlinedTextField(
+                    draft, { draft = continueMarkdownList(draft, it) },
+                    Modifier.fillMaxWidth().padding(top = 8.dp).onPreviewKeyEvent { event ->
+                        if (event.type != KeyEventType.KeyDown || current.trashed || event.isCtrlPressed || event.isMetaPressed)
+                            return@onPreviewKeyEvent false
+                        val command = when {
+                            event.key == Key.Tab && !event.isAltPressed -> if (event.isShiftPressed) "outdent" else "indent"
+                            event.key == Key.Enter && event.isShiftPressed && !event.isAltPressed -> "continue"
+                            event.key == Key.DirectionUp && event.isAltPressed -> "up"
+                            event.key == Key.DirectionDown && event.isAltPressed -> "down"
+                            else -> return@onPreviewKeyEvent false
+                        }
+                        val edited = applyMarkdownListKey(draft, command) ?: return@onPreviewKeyEvent false
+                        draft = edited
+                        true
+                    },
                     minLines = 4, maxLines = 14, readOnly = current.trashed && !dirty,
                     placeholder = { Text("Title and Markdown") },
                 )
@@ -195,7 +230,7 @@ fun Editor(library: Library, id: String, status: Status, open: (String) -> Unit,
                         val clipboard = context.getSystemService(ClipboardManager::class.java)
                         clipboard?.setPrimaryClip(ClipData.newPlainText("Note link", current.uri))
                     }) { Text("Copy link") }
-                    if (!current.trashed) TextButton(onClick = { dialog = "link" }) { Text("Insert link") }
+
                 }
             }
             if (current.kind == "entry" && !current.trashed) item {
@@ -308,7 +343,7 @@ fun Editor(library: Library, id: String, status: Status, open: (String) -> Unit,
                     "journal" -> "Trash journal and entries?"
                     else -> "Trash this note?"
                 }) },
-                text = { Text("You can restore it from All → Trash.") },
+                text = { Text("You can restore it from More → Trash.") },
                 confirmButton = {
                     TextButton(onClick = {
                         dialog = null

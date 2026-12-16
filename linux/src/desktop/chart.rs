@@ -177,7 +177,11 @@ fn plot(body: &gtk::Box, measure: &Measure, days: Vec<Day>) {
 }
 
 pub(super) fn show(ui: &Rc<Workspace>, journal: &Value) {
-    let Some(mut data) = ui.request(json!({"op":"list","journal":journal["id"]})) else {
+    let mut request = json!({"op":"list","journal":journal["id"]});
+    if ui.layout.view() == "timeline" {
+        super::journal::entry_dates(&ui.layout, &mut request);
+    }
+    let Some(mut data) = ui.request(request) else {
         return;
     };
     let Value::Array(entries) = data["notes"].take() else {
@@ -202,6 +206,116 @@ pub(super) fn show(ui: &Rc<Workspace>, journal: &Value) {
     render(&select);
     select.connect_selected_notify(render);
     weekly::dialog(ui, "Daily chart", &layout::scroll(&panel), 500, 570);
+}
+
+pub(super) fn render_inline(host: &gtk::Box, entries: &[Value]) {
+    use gtk::Orientation::Horizontal;
+
+    let previous = host
+        .first_child()
+        .and_then(|widget| widget.downcast::<gtk::Box>().ok())
+        .and_then(|panel| panel.first_child())
+        .and_then(|widget| widget.first_child())
+        .and_then(|widget| widget.downcast::<gtk::DropDown>().ok())
+        .and_then(|picker| picker.selected_item()?.downcast::<gtk::StringObject>().ok())
+        .map(|item| item.string());
+    while let Some(child) = host.first_child() {
+        host.remove(&child);
+    }
+    let panel = gtk::Box::new(Vertical, 10);
+    panel.add_css_class("classic-chart");
+    host.append(&panel);
+    let options = measures(entries);
+    if options.is_empty() {
+        panel.append(&layout::label(
+            "No measurements in this date range",
+            "secondary",
+        ));
+        return;
+    }
+    let labels = options
+        .iter()
+        .map(|measure| measure.label.as_str())
+        .collect::<Vec<_>>();
+    let picker = gtk::DropDown::from_strings(&labels);
+    picker.update_property(&[gtk::accessible::Property::Label("Measurement")]);
+    if let Some(index) = previous
+        .as_ref()
+        .and_then(|label| labels.iter().position(|name| label == *name))
+    {
+        picker.set_selected(index as u32);
+    }
+    let header = gtk::Box::new(Horizontal, 8);
+    header.append(&picker);
+    panel.append(&header);
+    let bars = gtk::Box::new(Horizontal, 4);
+    panel.append(&bars);
+    let entries = entries.to_owned();
+    let render = move |picker: &gtk::DropDown| {
+        while let Some(child) = bars.first_child() {
+            bars.remove(&child);
+        }
+        let points = days(&entries, &options[picker.selected() as usize]);
+        if points.is_empty() {
+            bars.append(&layout::label("No recorded answers", "secondary"));
+            return;
+        }
+        let low = points.iter().map(|point| point.value).fold(0., f64::min);
+        let high = points.iter().map(|point| point.value).fold(0., f64::max);
+        let span = (high - low).max(f64::EPSILON);
+        let count = points.len();
+        for (index, point) in points.into_iter().enumerate() {
+            let col = gtk::Box::new(Vertical, 4);
+            col.set_hexpand(true);
+            col.set_tooltip_text(Some(&format!("{} · {}", point.date, point.label)));
+            let value = layout::label(&point.label, "secondary");
+            value.set_xalign(0.5);
+            col.append(&value);
+            let bar = gtk::DrawingArea::builder()
+                .height_request(66)
+                .css_classes(["accent"])
+                .build();
+            bar.set_draw_func(move |area, cr, width, height| {
+                let color = area.color();
+                let width = f64::from(width);
+                let available = f64::from(height) - 2.;
+                let zero = high / span * available + 1.;
+                let size = point.value / span * available;
+                let bar_width = (width * 0.54).min(42.);
+                cr.set_source_rgba(
+                    color.red().into(),
+                    color.green().into(),
+                    color.blue().into(),
+                    0.85,
+                );
+                cr.rectangle((width - bar_width) / 2., zero - size, bar_width, size);
+                let _ = cr.fill();
+                cr.set_source_rgba(
+                    color.red().into(),
+                    color.green().into(),
+                    color.blue().into(),
+                    0.22,
+                );
+                cr.rectangle(0., zero, width, 1.);
+                let _ = cr.fill();
+            });
+            col.append(&bar);
+            let date = if count <= 7 || index % 2 == 0 {
+                chrono::NaiveDate::parse_from_str(&point.date, "%Y-%m-%d")
+                    .map(|date| date.format("%b %-d").to_string())
+                    .unwrap_or(point.date)
+            } else {
+                String::new()
+            };
+            let label = layout::label(&date, "secondary");
+            label.set_width_chars(1);
+            label.set_xalign(0.5);
+            col.append(&label);
+            bars.append(&col);
+        }
+    };
+    render(&picker);
+    picker.connect_selected_notify(render);
 }
 
 #[test]

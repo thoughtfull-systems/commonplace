@@ -29,15 +29,96 @@ fn capture_edit_process() {
     assert!(!ui.capture.window.is_visible());
     assert!(ui.current.borrow().is_null());
     ui.layout.scope.set_selected(0);
-    assert_eq!(ui.current.borrow()["title"], "Example");
-    assert_ne!(ui.current.borrow()["space"], work["id"]);
-    assert_eq!(ui.current.borrow()["inbox"], true);
+    let captured = call(&core, json!({"op":"list","view":"inbox"})).unwrap()["notes"][0].clone();
+    assert_ne!(captured["space"], work["id"]);
+    assert!(ui.current.borrow().is_null());
+    let skipped = call(&core, json!({"op":"capture","body":"Leave in Inbox"})).unwrap();
+    gtk::prelude::WidgetExt::activate_action(&ui.window, "win.inbox-review", None).unwrap();
+    assert_eq!(
+        ui.layout.pages.visible_child_name().as_deref(),
+        Some("inbox")
+    );
+    assert!(ui.window.visible_dialog().is_none());
+    assert!(!ui.window.lookup_action("show-tasks").unwrap().is_enabled());
+    let review = &ui.layout.inbox;
+    let click = |label| {
+        find(review, &|b: &gtk::Button| {
+            b.label().as_deref() == Some(label)
+        })
+        .expect(label)
+        .emit_clicked()
+    };
+    let editor = find(review, &|_: &gtk::TextView| true).unwrap();
+    let title = find(review, &|entry: &gtk::Entry| {
+        entry.widget_name() == "inbox-title"
+    })
+    .unwrap();
+    assert_eq!(title.text(), "# Example");
+    assert_eq!(text(&editor), "A thought to revisit");
+    editor.buffer().set_text("Processed from Inbox review");
+    click("Keep memo");
+    assert_eq!(title.text(), "Leave in Inbox");
+    assert!(text(&editor).is_empty());
+    let incoming = call(
+        &core,
+        json!({"op":"capture","body":"Arrived during review"}),
+    )
+    .unwrap();
+    click("Skip");
+    click("Done");
+    ui.refresh(true);
+    assert_eq!(
+        ui.layout.pages.visible_child_name().as_deref(),
+        Some("library")
+    );
+    assert!(ui.window.lookup_action("show-tasks").unwrap().is_enabled());
+    assert!(ui.current.borrow().is_null());
+    ui.select(0);
+    assert_eq!(
+        ui.layout.pages.visible_child_name().as_deref(),
+        Some("note")
+    );
+    assert_eq!(ui.current.borrow()["id"], captured["id"]);
+    assert_eq!(ui.current.borrow()["inbox"], false);
+
+    gtk::prelude::WidgetExt::activate_action(&ui.window, "win.inbox-review", None).unwrap();
+    let title = find(review, &|entry: &gtk::Entry| {
+        entry.widget_name() == "inbox-title"
+    })
+    .unwrap();
+    assert_eq!(title.text(), "Leave in Inbox");
+    title.set_text("Save before leaving");
+    find(review, &|button: &gtk::Button| {
+        button.widget_name() == "inbox-exit"
+    })
+    .unwrap()
+    .emit_clicked();
+    assert_eq!(
+        ui.layout.pages.visible_child_name().as_deref(),
+        Some("note")
+    );
+    assert_eq!(ui.current.borrow()["id"], captured["id"]);
+    let result = call(&core, json!({"op":"get","id":skipped["id"]})).unwrap();
+    assert_eq!(result["inbox"], true);
+    assert_eq!(result["body"], "Save before leaving");
+    for note in [skipped, incoming] {
+        call(&core, json!({"op":"update","id":note["id"],"trashed":true})).unwrap();
+    }
+
     ui.layout.editor.buffer().set_text("A changed memo");
     assert!(ui.dirty.get());
     assert!(ui.save());
     let id = ui.current.borrow()["id"].clone();
     let get = || call(&core, json!({"op":"get","id":id})).unwrap();
     assert_eq!(get()["body"], "A changed memo");
+
+    gtk::prelude::WidgetExt::activate_action(&ui.window, "win.back", None).unwrap();
+    assert_eq!(
+        ui.layout.pages.visible_child_name().as_deref(),
+        Some("library")
+    );
+    assert!(ui.current.borrow().is_null());
+    ui.select(0);
 
     let _ = call(
         &core,
@@ -58,14 +139,6 @@ fn capture_edit_process() {
     assert!(ui.current.borrow().is_null());
     ui.layout.search.set_text("");
     ui.filter_changed();
-
-    ui.process();
-    assert_eq!(get()["inbox"], false);
-    assert!(ui.current.borrow().is_null());
-    ui.layout.set_view("all");
-    assert_eq!(ui.current.borrow()["id"], id);
-    ui.process();
-    assert_eq!(get()["inbox"], true);
 
     follow_through(&ui, &work, &id);
     weekly_routine(&ui);
@@ -98,16 +171,26 @@ fn follow_through(ui: &Rc<Workspace>, work: &Value, original: &Value) {
     };
     let project = call(&ui.core, json!({"op":"capture","body":"Kitchen garden"})).unwrap();
     let id = &project["id"];
-    ui.layout.set_view("inbox");
-    ui.reload(id.as_str());
-    run("win.to-task");
-    assert_eq!(ui.current.borrow()["kind"], "task");
-    assert_eq!(ui.current.borrow()["inbox"], false);
+    run("win.inbox-review");
+    let inbox = &ui.layout.inbox;
+    find(inbox, &|b: &gtk::Button| {
+        b.label().as_deref() == Some("Make task")
+    })
+    .unwrap()
+    .emit_clicked();
+    find(inbox, &|b: &gtk::Button| {
+        b.label().as_deref() == Some("Done")
+    })
+    .unwrap()
+    .emit_clicked();
     run("win.execute");
+    assert!(ui.current.borrow().is_null());
+    ui.select(0);
     assert_eq!(ui.current.borrow()["id"], *id);
     run("win.to-project");
     assert_eq!(ui.current.borrow()["kind"], "project");
     run("win.plan");
+    ui.select(0);
     assert_eq!(ui.current.borrow()["section"], "No next action");
 
     run("win.add-task");
@@ -125,6 +208,7 @@ fn follow_through(ui: &Rc<Workspace>, work: &Value, original: &Value) {
     );
     run("win.execute");
     assert_eq!(ui.notes.borrow().len(), 1);
+    ui.select(0);
     assert_eq!(ui.current.borrow()["id"], *id);
 
     let body = format!(
@@ -157,6 +241,7 @@ fn follow_through(ui: &Rc<Workspace>, work: &Value, original: &Value) {
     run("win.review");
     assert_eq!(ui.notes.borrow().len(), 2);
     run("win.plan");
+    ui.select(0);
     assert_eq!(ui.current.borrow()["id"], *id);
     run("win.archive");
     assert!(ui.current.borrow().is_null());
@@ -260,8 +345,55 @@ fn weekly_routine(ui: &Rc<Workspace>) {
     run("win.chart");
     assert!(find(&dialog(), &|label: &gtk::Label| label.text() == "2.5").is_some());
     dialog().close();
-    run("win.timeline");
+    ui.layout.set_view("timeline");
     assert_eq!(ui.notes.borrow().len(), 1);
+    ui.layout.entry_from.set_text("2026-03-22");
+    run("win.apply-entry-dates");
+    assert!(ui.notes.borrow().is_empty());
+    ui.layout.entry_from.set_text("2026-03-21");
+    run("win.apply-entry-dates");
+    assert_eq!(ui.notes.borrow().len(), 1);
+
+    let exercise = call(&ui.core, json!({"op":"journal","body":"Exercise log"})).unwrap();
+    call(
+        &ui.core,
+        json!({"op":"entry","journal":exercise["id"],"entry-on":"2026-03-21","body":"Walk"}),
+    )
+    .unwrap();
+    ui.refresh(true);
+    assert_eq!(ui.notes.borrow().len(), 2);
+
+    let picker = &ui.layout.journal_picker;
+    let model = picker.model();
+    let select_journal = |id: &Value| {
+        let index = ui
+            .layout
+            .journal_choices
+            .borrow()
+            .iter()
+            .position(|(candidate, _)| id == candidate.as_str())
+            .unwrap();
+        picker.set_selected(index as u32 + 1);
+        let context = glib::MainContext::default();
+        for _ in 0..100 {
+            if !context.iteration(false) {
+                break;
+            }
+        }
+        assert_eq!(picker.model(), model);
+        assert_eq!(ui.notes.borrow().len(), 1);
+        assert_eq!(ui.notes.borrow()[0]["journal"], *id);
+    };
+    select_journal(&exercise["id"]);
+    select_journal(&journal["id"]);
+    assert!(ui.layout.chart_host.is_visible());
+    assert!(
+        find(&ui.layout.chart_host, &|label: &gtk::Label| label.text()
+            == "2.5")
+        .is_some()
+    );
+    run("win.timeline-chart");
+    assert!(!ui.layout.chart_host.is_visible());
 
     let create =
         |body: &str| call(&ui.core, json!({"op":"create","kind":"memo","body":body})).unwrap();

@@ -1,4 +1,5 @@
 //! Offline memo commands shared by GTK, the CLI and the Android bridge.
+pub mod markdown;
 mod net;
 mod storage;
 
@@ -39,6 +40,23 @@ impl Core {
         if op == "join" {
             return self.network.join(field(req, "ticket")?);
         }
+        if op == "markdown" {
+            let source = field(req, "body")?;
+            if source.len() > 4 * 1024 * 1024 {
+                return Err("Markdown exceeds 4 MiB".into());
+            }
+            let titles = {
+                let db = self.db.lock().map_err(|_| "Library unavailable")?;
+                storage::links(source)
+                    .into_iter()
+                    .filter_map(|id| {
+                        let note = db.note(&id).ok()?;
+                        note["title"].as_str().map(|title| (id, title.to_owned()))
+                    })
+                    .collect()
+            };
+            return markdown::preview(source, titles);
+        }
         let mut db = self.db.lock().map_err(|_| "Library unavailable")?;
         if matches!(op, "list" | "queue" | "status") && db.catch_up(req)? {
             self.network.wake();
@@ -67,7 +85,8 @@ impl Core {
             "list" => db.list(req),
             "get" => db.note(field(req, "id")?),
             "capture" | "edit" | "process" | "create" | "convert" | "update" | "move" | "copy"
-            | "reorder" | "series" | "skip" | "journal" | "entry" | "rate" | "suspend" => {
+            | "reorder" | "series" | "skip" | "journal" | "entry" | "rate" | "suspend"
+            | "triage" => {
                 let note = db.write(op, req)?;
                 self.network.wake();
                 Ok(note)

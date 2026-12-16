@@ -64,7 +64,9 @@ pub(super) struct Location {
     query: String,
     view: &'static str,
     scope: u32,
-    kind: u32,
+    journal: Option<String>,
+    from: String,
+    through: String,
 }
 
 impl Workspace {
@@ -75,7 +77,9 @@ impl Workspace {
                 query: self.layout.search.text().to_string(),
                 view: self.layout.view(),
                 scope: self.layout.scope.selected(),
-                kind: self.layout.kind.selected(),
+                journal: journal::selected_journal(&self.layout),
+                from: self.layout.entry_from.text().into(),
+                through: self.layout.entry_through.text().into(),
             });
         }
     }
@@ -91,16 +95,29 @@ impl Workspace {
         if !self.save() {
             return;
         }
-        let Some(location) = self.history.borrow_mut().pop() else {
+        let previous = self.history.borrow_mut().pop();
+        let Some(location) = previous else {
+            if self.layout.pages.visible_child_name().as_deref() == Some("note") {
+                self.show_library();
+                self.layout.list.grab_focus();
+            }
             return;
         };
         self.loading.set(true);
         self.layout.search.set_text(&location.query);
         self.layout.set_view(location.view);
         self.layout.scope.set_selected(location.scope);
-        self.layout.kind.set_selected(location.kind);
+        self.layout.entry_from.set_text(&location.from);
+        self.layout.entry_through.set_text(&location.through);
+        if location.view == "timeline" {
+            let space = location.scope.checked_sub(1).and_then(|i| {
+                spaces(&self.status.borrow())
+                    .get(i as usize)
+                    .map(|space| space["id"].clone())
+            });
+            journal::timeline_filters(self, &mut json!({"space":space,"journal":location.journal}));
+        }
         self.loading.set(false);
-        self.skipped.borrow_mut().clear();
         self.reload(Some(&location.id));
         self.focus_editor();
     }
@@ -175,6 +192,7 @@ pub(super) fn connect(ui: &Rc<Workspace>) {
             Workspace::back as fn(&Rc<Workspace>),
         ),
         ("details", &["<Ctrl>d"], forms::details),
+        ("markdown-preview", &["<Ctrl>p"], markdown::show),
         ("insert-link", &["<Ctrl><Shift>l"], forms::link),
         ("move", &[], forms::move_note),
         ("create", &["<Ctrl><Shift>n"], forms::create),
@@ -253,8 +271,6 @@ pub(super) struct Panel {
     menu: gtk::MenuButton,
     state: gtk::Label,
     details: gtk::Button,
-    task: gtk::Button,
-    project: gtk::Button,
     add: gtk::Button,
     restore: gtk::Button,
     done: gtk::CheckButton,
@@ -273,7 +289,6 @@ impl Panel {
         let heading = gtk::Box::new(Horizontal, 4);
         heading.add_css_class("note-tools");
         let back = layout::button("go-previous-symbolic", "Back (Alt+Left)", "win.back");
-        back.set_visible(false);
         let state = layout::label("", "secondary");
         state.set_hexpand(true);
         let done = gtk::CheckButton::builder()
@@ -281,8 +296,6 @@ impl Panel {
             .build();
         let details = labeled("Details", "win.details");
         details.set_tooltip_text(Some("Dates, status and waiting (Ctrl+D)"));
-        let task = labeled("Make task", "win.to-task");
-        let project = labeled("Start project", "win.to-project");
         let add = labeled("Add task", "win.add-task");
         add.set_tooltip_text(Some("Add a task to this project (Ctrl+T)"));
         let restore = labeled("Restore", "win.restore");
@@ -293,7 +306,7 @@ impl Panel {
             .build();
         heading.append(&done);
         heading.append(&state);
-        for button in [&task, &project, &add, &restore, &details] {
+        for button in [&add, &restore, &details] {
             heading.append(button);
         }
         heading.append(&menu);
@@ -313,8 +326,6 @@ impl Panel {
             menu,
             state,
             details,
-            task,
-            project,
             add,
             restore,
             done,
@@ -322,7 +333,6 @@ impl Panel {
     }
 
     pub fn display(&self, ui: &Rc<Workspace>, note: &Value) {
-        self.back.set_visible(!ui.history.borrow().is_empty());
         if note.is_null() {
             return;
         }
@@ -357,8 +367,6 @@ impl Panel {
         }
         self.state.set_label(&state);
         self.state.set_tooltip_text(Some(&state));
-        self.task.set_visible(memo && !trashed);
-        self.project.set_visible(memo && !trashed);
         let journal = note["kind"] == "journal";
         self.add
             .set_visible((project || journal) && !trashed && !archived);
@@ -397,6 +405,19 @@ impl Panel {
                 menu.append(Some("Skip occurrence…"), Some("win.skip-occurrence"));
             }
             menu.append(Some("Insert link…"), Some("win.insert-link"));
+            if memo {
+                menu.append(Some("Make task"), Some("win.to-task"));
+                menu.append(Some("Start project"), Some("win.to-project"));
+            }
+            menu.append(
+                Some(if note["inbox"] == true {
+                    "Clear Inbox flag"
+                } else {
+                    "Send to Inbox"
+                }),
+                Some("win.process"),
+            );
+
             menu.append(
                 Some(if note["suspended"] == true {
                     "Resume spaced review"

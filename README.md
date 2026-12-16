@@ -13,7 +13,7 @@ cargo build --locked -p commonplace
 ./target/debug/commonplace
 ```
 
-Press **Ctrl+N** to capture and **Ctrl+Enter** to save. Bind `commonplace capture` to a desktop shortcut for capture from any window. The first line supplies the title. **Keep memo** clears the Inbox flag and keeps the note searchable in **All notes**. **Skip** leaves it in Inbox. **Ctrl+F** searches, **Ctrl+Shift+C** copies a note link, and **F5** requests sync.
+Press **Ctrl+N** to capture and **Ctrl+Enter** to save. Bind `commonplace capture` to a desktop shortcut for capture from any window. The first line supplies the title. **Ctrl+F** searches, **Ctrl+Shift+C** copies a note link, and **F5** requests sync.
 
 The CLI starts the local instance if necessary. Closing the main window leaves it running. Use **Ctrl+Q** or `commonplace stop` to quit. The examples use the Cargo binary. The Nix development package installs it as `commonplace-dev`.
 
@@ -30,20 +30,30 @@ memo=$(printf '# Reading list\nRead the two new essays.' | "$app" capture -)
 
 Note IDs and `commonplace:note/<id>` links work interchangeably. For a guarded edit, pass `--expected HASH` after the ID using the `version` returned by `--json get`. See [the local API](docs/api.md) for the shared command format.
 
+## Inbox review and workspaces
+
+Select **Start Inbox review** on Linux (**Ctrl+I**) or **Inbox** in the Android tab bar. A dedicated screen shows one queued note at a time, oldest first. Edit it and choose **Keep memo**, **Make task**, **Make project**, **Trash**, or **Skip** to advance. **Ctrl+Enter** processes the current item and advances. **Exit** saves any edit, leaves the item queued, and returns to where you started. Captures made during a review appear in the next pass.
+
+The **Memos**, **Tasks**, and **Journals** tabs each take up the full window. Open a note to read or edit it and use **Back** to return to the list.
+
+- **Memos** is for writing, search and links. Switch between **Markdown** and **Preview** in the note itself (**Ctrl+P** on Linux). The preview supports lists, checkboxes, pipe tables, fenced `table` blocks, math and Mermaid.
+- **Tasks** opens in **Do** for available work. Open **Plan** to clarify projects without a next action or notes you’ve queued for planning. Use **All tasks** for browsing and **Series** for recurrence templates.
+- **Journals** opens the combined entry timeline. Narrow it by journal or date, open the journal list to see definitions, or add a journal or entry. Both clients can chart measurements or counts for a selected journal.
+
 ## Follow through on a capture
 
 1. Capture a thought such as “Plan the winter garden”. Link to it from a gardening note. Convert the capture into a task, then promote it to a project when you identify several steps. Every link still targets the same ID.
 2. Open **Plan** to find the project with no next action. Add “Order seeds” and “Sow seeds” there. New tasks use the project’s space. Put the second task on hold until the first one is complete.
-3. **Execute** shows the project and lets you choose a step inside it. A project task with its own schedule or deadline also appears individually when that date arrives. Standalone tasks appear as soon as they’re available. The project stays open when you finish the last task.
-4. **Review** shows GTD work including upcoming deadlines, open projects, waits, Someday, Maybe, and the past seven calendar days of completions. Use **Spaced review** for writing and learning.
+3. **Tasks → Do** shows the project and lets you choose a step inside it. A project task with its own schedule or deadline also appears individually when that date arrives. Standalone tasks appear as soon as they’re available. The project stays open when you finish the last task.
+4. **GTD review** shows GTD work including upcoming deadlines, open projects, waits, Someday, Maybe, and the past seven calendar days of completions. Use **Spaced review** for writing and learning.
 5. Move the project to another space to take all its tasks along, including completed tasks. The gardening note stays where it is. Both the old link and the backlink continue to work on devices with access to both spaces.
 
 See the [CLI walkthrough](docs/cli.md) for the same workflow in a terminal.
 
 ## Try the weekly routine
 
-1. On Linux choose **Routines → New recurring task**. Try a monthly bill with a scheduled offset of `-2` days and a due offset of `0`. Preview the dates and save. **Keep** preserves missed bills, **Jump** follows the calendar and skips missed dates, and **Interval** starts counting from completion or skip. Complete the first task and open the series to see its successor.
-2. Choose **Routines → New journal**. Add a reflection question, a measurement and a daily prompt. Open **Journal prompts** to answer, snooze or skip. Press **Ctrl+J** in a journal to write an entry anytime. **Entry timeline** brings all journals together. In a single journal, use the daily chart to see averages or counts for the latest 14 recorded days. Notifications are opt-in on each device.
+1. On Linux choose **Tasks → More task views → New series**. Try a monthly bill with a scheduled offset of `-2` days and a due offset of `0`. Preview the dates and save. **Keep** preserves missed bills, **Jump** follows the calendar and skips missed dates, and **Interval** starts counting from completion or skip. Complete the first task and open the series to see its successor.
+2. Choose **Journals → New journal**. Add a reflection question, a measurement and a daily prompt. Open **Journal prompts** to answer, snooze or skip. Press **Ctrl+J** in a journal to write an entry anytime. **Journals → Entries** brings all journals together. In a single journal, use the daily chart to see averages or counts for the latest 14 recorded days. Notifications are opt-in on each device.
 3. Link to a few notes from a memo. In **Spaced review** (**Ctrl+R**), filter to the notes it links to and name your filter to save it on this device. Edit a note during review and switch between Writing and Learning. **Fruitful** and **Hard** bring it back sooner. **Unfruitful** and **Easy** give it more time. **Skip** leaves its schedule alone.
 4. Open the same space on another paired device. Entries, completed prompts and each note’s review schedule travel with it. Saved filters stay on the device that created them.
 

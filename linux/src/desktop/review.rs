@@ -30,10 +30,12 @@ pub(super) fn choose(ui: &Rc<Workspace>) {
         &custom,
         "Note kind",
         &weekly::KINDS,
-        if ui.layout.view() == "all" {
-            ui.layout.kind.selected()
-        } else {
-            0
+        match ui.layout.view() {
+            "memos" => 1,
+            "recurrences" => 4,
+            "journals" => 5,
+            "timeline" => 6,
+            _ => 0,
         },
     );
     let space = {

@@ -20,6 +20,7 @@ use std::net::SocketAddr;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+pub(crate) use views::links;
 
 pub(crate) fn now() -> i64 {
     SystemTime::now()
@@ -625,7 +626,7 @@ impl Store {
             "move" => self.move_group(field(req, "id")?, field(req, "space")?)?,
             "copy" => self.copy_group(field(req, "id")?)?,
             "reorder" => self.reorder(field(req, "id")?, field(req, "direction")?)?,
-            "create" | "convert" | "update" => self.mutate(op, req)?,
+            "create" | "convert" | "update" | "triage" => self.mutate(op, req)?,
             _ => return Err("Unknown write operation".into()),
         };
         self.generation += 1;

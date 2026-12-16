@@ -3,7 +3,7 @@ use super::*;
 use pulldown_cmark::Tag;
 use std::collections::{HashMap, HashSet};
 
-pub(super) fn links(body: &str) -> Vec<String> {
+pub(crate) fn links(body: &str) -> Vec<String> {
     let mut out = vec![];
     let mut seen = HashSet::new();
     let mut add = |s: &str| {
@@ -127,6 +127,15 @@ impl Store {
             HashSet::new()
         };
         let project = req["project"].as_str();
+        let kinds = req["kinds"].as_array();
+        let entry_from = req["entry-from"].as_str().map(workflow::date).transpose()?;
+        let entry_through = req["entry-through"]
+            .as_str()
+            .map(workflow::date)
+            .transpose()?;
+        if matches!((entry_from, entry_through), (Some(from), Some(through)) if through < from) {
+            return Err("The end date must be on or after the start date".into());
+        }
         let linked = req["linked-from"]
             .as_str()
             .map(|id| self.note(id))
@@ -144,6 +153,7 @@ impl Store {
                 let mut n = read_note(&map, space, &key);
                 if (view == "trash") != (n["trashed"] == true)
                     || req["kind"].as_str().is_some_and(|kind| n["kind"] != kind)
+                    || kinds.is_some_and(|kinds| !kinds.contains(&n["kind"]))
                     || (req["inbox"].is_boolean() && n["inbox"] != req["inbox"])
                     || project.is_some_and(|p| n["project"] != p || n["kind"] != "task")
                     || req["series"].as_str().is_some_and(|s| n["series"] != s)
@@ -154,6 +164,17 @@ impl Store {
                     || req["backlinks"].as_str().is_some_and(|target| {
                         !n["links"].as_array().unwrap().iter().any(|v| v == target)
                     })
+                {
+                    continue;
+                }
+                if (entry_from.is_some() || entry_through.is_some())
+                    && !n["entry-on"]
+                        .as_str()
+                        .and_then(|day| workflow::date(day).ok())
+                        .is_some_and(|day| {
+                            entry_from.is_none_or(|from| day >= from)
+                                && entry_through.is_none_or(|through| through >= day)
+                        })
                 {
                     continue;
                 }

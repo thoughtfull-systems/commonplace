@@ -1,18 +1,25 @@
 package systems.thoughtfull.commonplace
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.time.LocalDate
 import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -246,11 +253,20 @@ fun EntryRow(entry: Note, journal: String?, open: () -> Unit) {
 
 @Composable
 fun JournalHub(library: Library, status: Status, prompts: List<Prompt>, refresh: () -> Unit,
-               initialPrompt: String?, open: (String) -> Unit, done: () -> Unit) {
+               initialPrompt: String?, open: (String) -> Unit, find: Boolean = false) {
     var journals by remember { mutableStateOf<List<Note>?>(null) }
     var entries by remember { mutableStateOf(emptyList<Note>()) }
-    var timeline by rememberSaveable { mutableStateOf(false) }
+    var search by rememberSaveable { mutableStateOf("") }
+    var selectDates by rememberSaveable { mutableStateOf(false) }
+    var rangeName by rememberSaveable { mutableStateOf("All dates") }
+    var timeline by rememberSaveable { mutableStateOf(true) }
     var create by rememberSaveable { mutableStateOf(false) }
+    var journalFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var from by rememberSaveable { mutableStateOf<String?>(null) }
+    var through by rememberSaveable { mutableStateOf<String?>(null) }
+    var entryJournal by rememberSaveable { mutableStateOf<String?>(null) }
+    var chooseJournal by remember { mutableStateOf(false) }
+    var chooseEntry by remember { mutableStateOf(false) }
     // Retain the draft even when a peer answers the same prompt or the day changes.
     var initial by rememberSaveable { mutableStateOf(initialPrompt) }
     var selected by rememberSaveable { mutableStateOf<Prompt?>(null) }
@@ -264,7 +280,6 @@ fun JournalHub(library: Library, status: Status, prompts: List<Prompt>, refresh:
             entries = library.list(kind = "entry")
         } catch (e: IllegalStateException) { action.error = e.message }
     }
-    Heading("Journals") { TextButton(onClick = done) { Text("Done") } }
     ActionStatus(action)
     if (create) JournalForm(library, null, "", { create = false }) { create = false; open(it.id) }
     selected?.let { prompt ->
@@ -277,8 +292,84 @@ fun JournalHub(library: Library, status: Status, prompts: List<Prompt>, refresh:
     val list = journals
     if (list == null) return LinearProgressIndicator(Modifier.fillMaxWidth())
     val names = list.associate { it.id to it.displayTitle }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 4.dp)) {
-        item { NotificationSetting() }
+    val activeJournals = list.filterNot { it.archived }
+    entryJournal?.let { journal ->
+        EntryForm(library, journal, cancel = { entryJournal = null }) {
+            entryJournal = null
+            open(it.id)
+        }
+    }
+    fun matches(note: Note) = note.body.contains(search.trim(), ignoreCase = true)
+    val timelineEntries = entries.filter { entry ->
+        val day = entry.entryOn
+        matches(entry) && (journalFilter == null || entry.journal == journalFilter) && day != null &&
+            (from?.let { day >= it } ?: true) && (through?.let { day <= it } ?: true)
+    }
+    if (selectDates) AlertDialog(onDismissRequest = { selectDates = false }, title = { Text("Date range") },
+        text = { Column {
+            DateRow("From", from) { from = it }
+            DateRow("Through", through) { through = it }
+        } }, confirmButton = { TextButton(onClick = { selectDates = false }) { Text("Done") } },
+    )
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 15.dp, vertical = 12.dp)) {
+        item {
+            Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                WorkspaceTitle("Journals", Modifier.weight(1f))
+                ClassicButton("New journal") { create = true }
+                if (activeJournals.isNotEmpty()) Box {
+                    ClassicButton("New entry", filled = true) {
+                        val current = activeJournals.firstOrNull { it.id == journalFilter }
+                        if (timeline && current != null) entryJournal = current.id else chooseEntry = true
+                    }
+                    DropdownMenu(expanded = chooseEntry, onDismissRequest = { chooseEntry = false }) {
+                        activeJournals.forEach { journal ->
+                            DropdownMenuItem(text = { Text(journal.displayTitle) }, onClick = {
+                                chooseEntry = false
+                                entryJournal = journal.id
+                            })
+                        }
+                    }
+                }
+            }
+            ClassicSegment(listOf("Entries", "Journals"), if (timeline) "Entries" else "Journals") {
+                timeline = it == "Entries"
+            }
+            if (find || search.isNotBlank()) OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(),
+                singleLine = true, placeholder = { Text("Find in journals") })
+        }
+        if (timeline) item {
+            Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) {
+                    ClassicButton(names[journalFilter] ?: "All journals") { chooseJournal = true }
+                    DropdownMenu(expanded = chooseJournal, onDismissRequest = { chooseJournal = false }) {
+                        DropdownMenuItem(text = { Text("All journals") }, onClick = {
+                            journalFilter = null
+                            chooseJournal = false
+                        })
+                        list.forEach { journal ->
+                            DropdownMenuItem(text = { Text(journal.displayTitle) }, onClick = {
+                                journalFilter = journal.id
+                                chooseJournal = false
+                            })
+                        }
+                    }
+                }
+                Choice(rangeName, listOf("All dates", "Last 7 days", "Last 14 days", "Custom range")) { range ->
+                    rangeName = range
+                    if (range == "Custom range") {
+                        selectDates = true
+                    } else {
+                        val today = LocalDate.now()
+                        val days = if (range == "Last 7 days") 6L else 13L
+                        from = today.minusDays(days).toString().takeIf { range != "All dates" }
+                        through = today.toString().takeIf { range != "All dates" }
+                    }
+                }
+            }
+            if (journalFilter != null) JournalTrends(timelineEntries, initiallyExpanded = true)
+        }
         items(prompts, key = { it.id }) { prompt ->
             Card(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
                 Column(Modifier.padding(14.dp)) {
@@ -297,27 +388,29 @@ fun JournalHub(library: Library, status: Status, prompts: List<Prompt>, refresh:
             }
         }
         item {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Choice(if (timeline) "Timeline" else "Journals", listOf("Journals", "Timeline")) {
-                    timeline = it == "Timeline"
+            if (timeline) Text("Entries", Modifier.padding(top = 12.dp, bottom = 6.dp),
+                style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            if (list.isEmpty()) Label("Create a journal to start writing and tracking measurements.", Modifier.padding(vertical = 18.dp))
+            else if (timeline && timelineEntries.isEmpty()) Label("No entries match.", Modifier.padding(vertical = 18.dp))
+        }
+        val rows = if (timeline) timelineEntries else list.filter(::matches)
+        itemsIndexed(rows, key = { _, note -> note.id }) { index, note ->
+            Row(Modifier.fillMaxWidth().classicPanel(index == 0, index == rows.lastIndex)
+                .clickable { open(note.id) }.heightIn(min = 52.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(note.displayTitle, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    val info = if (timeline) listOfNotNull(names[note.journal], note.answerLabels().firstOrNull())
+                        .joinToString(" · ")
+                    else status.spaceName(note.space) + if (note.archived) " · Archived" else ""
+                    Label(info)
                 }
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick = { create = true }) { Text("New journal") }
+                note.entryOn?.let { Label(LocalDate.parse(it).format(chartDate)) }
+                Label("›")
             }
-            HorizontalDivider()
-            if (list.isEmpty()) Text("Create a journal to start writing and tracking measurements.",
-                Modifier.padding(vertical = 28.dp))
-            else if (timeline && entries.isEmpty()) Text("No entries yet.", Modifier.padding(vertical = 28.dp))
         }
-        if (timeline) items(entries, key = { it.id }) { entry -> EntryRow(entry, names[entry.journal]) { open(entry.id) } }
-        else items(list, key = { it.id }) { note ->
-            Column(Modifier.fillMaxWidth().clickable { open(note.id) }.padding(vertical = 14.dp)) {
-                Label(status.spaceName(note.space) + if (note.archived) "  ·  Archived" else "")
-                Text(note.displayTitle, style = MaterialTheme.typography.titleMedium)
-                Label("${entries.count { it.journal == note.id }} entries  ·  ${note.prompts.rows().size} daily prompts")
-            }
-            HorizontalDivider()
-        }
+        if (!timeline) item { NotificationSetting() }
     }
 }
 
@@ -344,18 +437,21 @@ private fun trend(entries: List<Note>, question: JSONObject, category: String?):
 }
 
 @Composable
-fun JournalTrends(entries: List<Note>) {
+fun JournalTrends(entries: List<Note>, initiallyExpanded: Boolean = false) {
     val questions = remember(entries) {
         entries.flatMap { it.questions.rows() }.distinctBy { it.text("id") }
             .filter { it.text("type") !in listOf("prose", "text") }
     }
-    if (questions.isEmpty()) return
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    if (questions.isEmpty()) {
+        if (initiallyExpanded) Label("No measurements in this date range",
+            Modifier.fillMaxWidth().classicPanel().padding(12.dp))
+        return
+    }
+    var expanded by rememberSaveable { mutableStateOf(initiallyExpanded) }
     TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Hide chart" else "Daily chart") }
     if (!expanded) return
-    val labels = questions.mapIndexed { i, q -> "${i + 1}. " + q.getString("label") }
+    val labels = questions.map { it.getString("label") }
     var selected by remember(labels) { mutableIntStateOf(0) }
-    Choice(labels[selected], labels) { selected = labels.indexOf(it) }
     val q = questions[selected]
     val categories = when (q.getString("type")) {
         "choice" -> entries.flatMap { it.questions.rows() }.filter { it.text("id") == q.text("id") }
@@ -365,19 +461,43 @@ fun JournalTrends(entries: List<Note>) {
         else -> emptyMap()
     }
     var category by remember(selected, categories) { mutableStateOf(categories.keys.firstOrNull()) }
-    if (category != null) Choice(categories[category.orEmpty()].orEmpty(), categories.values.toList()) { label ->
-        category = categories.entries.first { it.value == label }.key
-    }
     val points = remember(entries, selected, category) { trend(entries, q, category) }
-    if (points.isEmpty()) return Label("No measurements yet.")
-    Label(if (category == null) "Daily mean  ·  Last 14 recorded days" else "Daily count  ·  Last 14 recorded days")
-    val low = minOf(0.0, points.minOf { it.value })
-    val span = (maxOf(0.0, points.maxOf { it.value }) - low).coerceAtLeast(0.01)
-    points.forEach { point ->
-        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Label(point.date, Modifier.width(90.dp))
-            LinearProgressIndicator(progress = { ((point.value - low) / span).toFloat() }, modifier = Modifier.weight(1f))
-            Label(point.label, Modifier.width(82.dp).padding(start = 10.dp))
+    Column(Modifier.fillMaxWidth().classicPanel().padding(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (labels.size > 1) Choice(labels[selected], labels) { selected = labels.indexOf(it) }
+            else Text(labels[selected], style = MaterialTheme.typography.titleSmall)
+            if (category != null) Choice(categories[category.orEmpty()].orEmpty(), categories.values.toList()) { label ->
+                category = categories.entries.first { it.value == label }.key
+            }
+        }
+        if (points.isEmpty()) Label("No recorded answers")
+        else BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+            val visible = points.takeLast(if (maxWidth < 470.dp) 7 else 14)
+            val low = minOf(0.0, visible.minOf { it.value })
+            val high = maxOf(0.0, visible.maxOf { it.value })
+            val span = (high - low).coerceAtLeast(0.01)
+            val color = MaterialTheme.colorScheme.primary
+            val line = MaterialTheme.colorScheme.outlineVariant
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                for (point in visible) {
+                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(point.label, style = MaterialTheme.typography.labelSmall, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis)
+                        Canvas(Modifier.fillMaxWidth().height(62.dp)) {
+                            val axis = (high / span * (size.height - 2)).toFloat() + 1
+                            val bar = (point.value / span * (size.height - 2)).toFloat()
+                            val width = size.width * 0.56f
+                            drawRect(color, topLeft = Offset((size.width - width) / 2, minOf(axis, axis - bar)),
+                                size = Size(width, kotlin.math.abs(bar)))
+                            drawLine(line, Offset(0f, axis), Offset(size.width, axis))
+                        }
+                        Text(LocalDate.parse(point.date).format(chartDate), style = MaterialTheme.typography.labelSmall,
+                            textAlign = TextAlign.Center)
+                    }
+                }
+            }
         }
     }
 }
+
+private val chartDate = DateTimeFormatter.ofPattern("MMM d")

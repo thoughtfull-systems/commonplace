@@ -47,6 +47,23 @@ class FollowThroughTest {
         }
     }
 
+    @Test fun triageAndMarkdownListEditingUseTheSharedCore() = runBlocking {
+        Library(data.newFolder()).use { app ->
+            val note = app.capture("☀ A note to sort")
+            val updated = app.triage(note.id, note.version, "A better task", "task")
+            assertEquals(note.id, updated.id)
+            assertEquals("task", updated.kind)
+            assertFalse(updated.inbox)
+            assertEquals(updated, app.list("execute").single())
+            val draft = "- [x] 🌱"
+            val previous = TextFieldValue(draft, TextRange(draft.length))
+            val typed = TextFieldValue("$draft\n", TextRange(draft.length + 1))
+            val next = continueMarkdownList(previous, typed)
+            assertEquals("$draft\n- [ ] ", next.text)
+            assertEquals(next.text.length, next.selection.start)
+        }
+    }
+
     @Test fun planningWaitingDatesAndCompletion() = runBlocking {
         Library(data.newFolder()).use { app ->
             val project = app.create("project", "Design a room")

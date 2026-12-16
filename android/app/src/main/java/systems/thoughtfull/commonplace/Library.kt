@@ -21,6 +21,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import systems.thoughtfull.commonplace.core.Mobile
 
@@ -43,6 +44,7 @@ data class Note(
     val recurrence: Rule?, val journal: String?, val entryOn: String?,
     val questions: String, val prompts: String, val answers: String,
     val suspended: Boolean, val reviewOn: String?, val reviewDate: String?,
+    val created: Long,
 ) {
     val work get() = kind == "task" || kind == "project"
     val displayTitle get() = title.ifBlank { "Untitled" }
@@ -69,7 +71,7 @@ internal fun JSONObject.note() = Note(
     if (text("kind") == "series") Rule.read(this) else null, text("journal"), text("entry-on"),
     optJSONArray("questions")?.toString() ?: "[]", optJSONArray("prompts")?.toString() ?: "[]",
     optJSONObject("answers")?.toString() ?: "{}",
-    optBoolean("suspended"), text("review-on"), text("review-date"),
+    optBoolean("suspended"), text("review-on"), text("review-date"), getLong("created"),
 )
 
 // Opening the database and all bridge calls run off the Android main thread.
@@ -98,10 +100,12 @@ class Library(directory: File) : AutoCloseable {
     suspend fun list(
         view: String = "all", space: String? = null, text: String = "",
         kind: String? = null, project: String? = null, backlinks: String? = null,
-        series: String? = null, journal: String? = null,
+        series: String? = null, journal: String? = null, kinds: List<String>? = null,
+        inInbox: Boolean? = null, entryFrom: String? = null, entryThrough: String? = null,
     ) = call("list", "today" to LocalDate.now().toString(), "view" to view, "space" to space, "query" to text.trim().ifEmpty { null },
         "kind" to kind, "project" to project, "backlinks" to backlinks,
-        "series" to series, "journal" to journal).objects("notes") { it.note() }
+        "series" to series, "journal" to journal, "kinds" to kinds?.let(::JSONArray), "inbox" to inInbox,
+        "entry-from" to entryFrom, "entry-through" to entryThrough).objects("notes") { it.note() }
 
     suspend fun create(kind: String, body: String, project: String? = null) =
         call("create", "today" to LocalDate.now().toString(), "kind" to kind, "body" to body, "project" to project).note()
@@ -125,6 +129,8 @@ class Library(directory: File) : AutoCloseable {
     }.associateBy { it.id }
     suspend fun edit(id: String, body: String, version: String) =
         call("edit", "id" to id, "body" to body, "expected" to version).note()
+    suspend fun triage(id: String, version: String, body: String, decision: String) =
+        call("triage", "id" to id, "expected" to version, "body" to body, "decision" to decision).note()
     suspend fun process(id: String, inbox: Boolean) =
         call("process", "id" to id, "inbox" to inbox).note()
 }
