@@ -19,7 +19,7 @@ case "${1:-}" in
 esac
 
 project_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
-keystore=${COMMONPLACE_ANDROID_KEYSTORE:-"$HOME/.local/share/commonplace-signing/release.p12"}
+keystore=${COMMONPLACE_ANDROID_KEYSTORE:-"$HOME/.local/share/commonplace-next/signing/release.p12"}
 if [ ! -f "$keystore" ] || [ ! -r "$keystore" ]; then
     printf 'Release keystore is missing or unreadable: %s\n' "$keystore" >&2
     printf '%s\n' 'See the Production install section of docs/android.md for setup.' >&2

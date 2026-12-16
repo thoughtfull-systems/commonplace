@@ -18,9 +18,9 @@ From the repository root, enter the Android environment with `devenv --profile a
 
 ```sh
 (umask 077
- mkdir -p "$HOME/.local/share/commonplace-signing"
+ mkdir -p "$HOME/.local/share/commonplace-next/signing"
  keytool -genkeypair -storetype PKCS12 \
-   -keystore "$HOME/.local/share/commonplace-signing/release.p12" \
+   -keystore "$HOME/.local/share/commonplace-next/signing/release.p12" \
    -alias commonplace -keyalg RSA -keysize 4096 -validity 36500)
 ```
 
