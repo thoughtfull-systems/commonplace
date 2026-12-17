@@ -83,6 +83,9 @@ const HELP: &str = r#"Commonplace   ·   Offline notes, tasks, projects and jour
 
   commonplace spaces                  List local spaces and mark the default
   commonplace create-space NAME       Create a space
+  commonplace rename-space SPACE NAME Rename a space on all devices synced to it
+  commonplace rename-device DEVICE NAME
+                                      Set a local name for a paired device (empty NAME clears it)
   commonplace default SPACE           Set this device's capture destination
   commonplace invite [SPACE] [--qr]   Issue a private, one-use, 10-minute invitation
   commonplace join TICKET|-           Pair using an invitation from another device
@@ -396,6 +399,12 @@ pub fn run(mut args: Vec<String>) -> Result<()> {
         "spaces" | "status" if args.is_empty() => json!({"op":"status"}),
         "sync" | "stop" if args.is_empty() => json!({"op":cmd}),
         "create-space" if !args.is_empty() => json!({"op":"create_space","name":args.join(" ")}),
+        "rename-space" if args.len() >= 2 => {
+            json!({"op":"rename_space","space":first,"name":args[1..].join(" ")})
+        }
+        "rename-device" if args.len() >= 2 => {
+            json!({"op":"rename_device","device":first,"name":args[1..].join(" ")})
+        }
         "default" if args.len() == 1 => json!({"op":"default","space":first}),
         "invite" => {
             qr = args.iter().any(|s| s == "--qr");

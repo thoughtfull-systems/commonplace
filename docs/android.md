@@ -93,6 +93,8 @@ Edit Markdown while reviewing. In **Writing**, choose **Fruitful** to revisit so
 
 Data changes trigger sync while the process is running. WorkManager periodically requests catch-up when a network is available. Android can delay background work. Opening the app requests another pass. **Unpair** stops exchanges with the selected peer for that space and keeps the existing local data.
 
+In **Spaces & sync**, use **Rename** beside a space to change its name across devices that sync it. Use **Rename** beside a paired device to give it a local name across all your spaces on this phone. Clear the name to show the device ID again.
+
 ## Verify without a phone
 
 The JVM tests load the host Rust library through the generated Kotlin API. They check conversion, Markdown links, offline moves across restart, project tasks, focused views, recurrence, journal prompts and answers, saved filters and review schedules. To also exercise offline capture, a restart of an isolated Linux service, Inbox delivery, a CLI edit, a project move between two paired spaces, journal and review sync, and the next recurring task after completion on Linux, build the current Linux binary first. Then run

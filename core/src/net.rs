@@ -370,7 +370,7 @@ async fn respond(ep: &Endpoint, conn: &Connection, db: &Shared, wake: &Notify) -
         let s = &store.spaces[space];
         (
             Reply {
-                name: store.config.spaces[space].name.clone(),
+                name: store.space_name(space).ok_or("Unknown space")?,
                 version: s.version(),
                 addresses: addresses(ep),
             },
@@ -472,8 +472,7 @@ async fn exchange(
     if read(&mut rx, 32).await? != b"ok" {
         return Err("Peer did not confirm sync".into());
     }
-    db.lock()
-        .unwrap()
-        .record(&space, &device, &reply.addresses)?;
-    Ok(json!({"id":space,"name":reply.name}))
+    let mut store = db.lock().unwrap();
+    store.record(&space, &device, &reply.addresses)?;
+    Ok(json!({"id":space,"name":store.space_name(&space).ok_or("Unknown space")?}))
 }

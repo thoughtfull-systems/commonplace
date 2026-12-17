@@ -90,6 +90,10 @@ links. Use `--today YYYY-MM-DD` to evaluate a view as of a chosen date. Use
 
 `spaces` marks the default space with a star. Use `create-space NAME` to
 create another space and `default SPACE` to change the device default.
+`rename-space SPACE NAME` changes the name on devices that sync that space.
+Use `status` to find the paired device’s full public key. Run
+`rename-device DEVICE NAME` to give it a local name, or pass an empty
+name to show its ID again.
 A task created with `--project ID` always starts in the project’s space.
 To assign an existing task to a project in a different space, detach it
 from any current project and move it to the destination first.

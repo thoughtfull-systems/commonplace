@@ -42,6 +42,8 @@ fun Spaces(library: Library, status: Status, invitation: String?, refresh: (Stat
     var ticket by rememberSaveable { mutableStateOf(invitation.orEmpty()) }
     var invite by remember { mutableStateOf<Pair<String, String>?>(null) }
     var remove by remember { mutableStateOf<Pair<Space, Peer>?>(null) }
+    var spaceToRename by rememberSaveable { mutableStateOf<String?>(null) }
+    var deviceToRename by rememberSaveable { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
         result.contents?.let { ticket = it.trim() }
@@ -96,7 +98,10 @@ fun Spaces(library: Library, status: Status, invitation: String?, refresh: (Stat
             Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer,
                 modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp)) {
-                    Text(space.name, fontWeight = FontWeight.SemiBold)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(space.name, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                        TextButton(enabled = !action.busy, onClick = { spaceToRename = space.id }) { Text("Rename") }
+                    }
                     Label(space.id.take(10))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (space.id == status.captureSpace) {
@@ -118,9 +123,11 @@ fun Spaces(library: Library, status: Status, invitation: String?, refresh: (Stat
                         HorizontalDivider()
                         Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text("Peer " + peer.device.take(10), style = MaterialTheme.typography.labelLarge)
+                                Text(peer.displayName, style = MaterialTheme.typography.labelLarge)
+                                if (peer.name != null) Label(peer.device.take(10))
                                 Label(if (peer.synced == 0L) "Waiting for first sync" else timestamp(peer.synced))
                             }
+                            TextButton(enabled = !action.busy, onClick = { deviceToRename = peer.device }) { Text("Rename") }
                             TextButton(enabled = !action.busy, onClick = { remove = space to peer }) { Text("Unpair") }
                         }
                         if (peer.error.isNotBlank()) Text(peer.error, style = MaterialTheme.typography.bodySmall,
@@ -140,12 +147,24 @@ fun Spaces(library: Library, status: Status, invitation: String?, refresh: (Stat
         Spacer(Modifier.height(12.dp))
     }
 
+    status.spaces.find { it.id == spaceToRename }?.let { space ->
+        RenameDialog("Rename space", space.name, done = { spaceToRename = null }) { name ->
+            library.call("rename_space", "space" to space.id, "name" to name)
+            refresh(library.status())
+        }
+    }
+    status.spaces.asSequence().flatMap { it.peers.asSequence() }.find { it.device == deviceToRename }?.let { peer ->
+        RenameDialog("Rename paired device", peer.name.orEmpty(), local = true, done = { deviceToRename = null }) { name ->
+            library.call("rename_device", "device" to peer.device, "name" to name)
+            refresh(library.status())
+        }
+    }
     invite?.let { (name, code) -> ShowInvite(name, code) { invite = null } }
     remove?.let { (space, peer) ->
         AlertDialog(
             onDismissRequest = { remove = null },
             title = { Text("Stop syncing " + space.name + "?") },
-            text = { Text("Disconnect " + peer.device.take(10) + " from this space. Existing copies stay on both devices.") },
+            text = { Text("Disconnect " + peer.displayName + " from this space. Existing copies stay on both devices.") },
             confirmButton = {
                 TextButton(onClick = {
                     remove = null
@@ -155,6 +174,32 @@ fun Spaces(library: Library, status: Status, invitation: String?, refresh: (Stat
             dismissButton = { TextButton(onClick = { remove = null }) { Text("Cancel") } },
         )
     }
+}
+
+@Composable
+private fun RenameDialog(
+    title: String, initial: String, local: Boolean = false, done: () -> Unit, save: suspend (String) -> Unit,
+) {
+    val action = rememberAction()
+    var name by rememberSaveable { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = { if (!action.busy) done() },
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (local) Label("This name is only shown on this device. Leave it blank to show the device ID.")
+                OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(),
+                    singleLine = true, label = { Text("Name") }, enabled = !action.busy)
+                ActionStatus(action)
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = !action.busy && (local || name.isNotBlank()), onClick = {
+                action { save(name); done() }
+            }) { Text("Save") }
+        },
+        dismissButton = { TextButton(enabled = !action.busy, onClick = done) { Text("Cancel") } },
+    )
 }
 
 @Composable

@@ -25,7 +25,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import systems.thoughtfull.commonplace.core.Mobile
 
-data class Peer(val device: String, val synced: Long, val error: String)
+data class Peer(val device: String, val synced: Long, val error: String, val name: String? = null) {
+    val displayName get() = name ?: "Peer " + device.take(10)
+}
 data class Space(val id: String, val name: String, val peers: List<Peer>)
 data class Status(
     val captureSpace: String, val device: String, val network: String,
@@ -92,7 +94,7 @@ class Library(directory: File) : AutoCloseable {
             getString("default"), getString("device"), getString("network"), getLong("generation"),
             objects("spaces") { space ->
                 Space(space.getString("id"), space.getString("name"), space.objects("peers") {
-                    Peer(it.getString("device"), it.optLong("synced"), it.optString("error"))
+                    Peer(it.getString("device"), it.optLong("synced"), it.optString("error"), it.text("name"))
                 })
             },
         )

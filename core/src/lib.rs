@@ -81,6 +81,12 @@ impl Core {
             "invite" => db.invite(field(req, "space")?),
             "unpair" => db.unpair(field(req, "space")?, field(req, "device")?),
             "create_space" => db.create_space(field(req, "name")?),
+            "rename_space" => {
+                let space = db.rename_space(field(req, "space")?, field(req, "name")?)?;
+                self.network.wake();
+                Ok(space)
+            }
+            "rename_device" => db.rename_device(field(req, "device")?, field(req, "name")?),
             "default" => db.set_default(field(req, "space")?),
             "list" => db.list(req),
             "get" => db.note(field(req, "id")?),

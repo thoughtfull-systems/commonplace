@@ -86,6 +86,28 @@ class BridgeSyncTest {
         }
     }
 
+    @Test fun spaceNamesSyncAndPairedDeviceNamesStayLocal() = paired { phone ->
+        val original = phone.status()
+        val space = original.captureSpace
+        val linux = original.spaces.single().peers.single().device
+        phone.call("rename_space", "space" to space, "name" to "Studio")
+        phone.call("rename_device", "device" to linux, "name" to "Laptop")
+        assertEquals("Laptop", phone.status().spaces.single().peers.single().name)
+        serve {
+            phone.call("sync")
+            await {
+                cli("status").getJSONArray("spaces").getJSONObject(0).getString("name") == "Studio"
+            }
+            val linuxSpace = cli("status").getJSONArray("spaces").getJSONObject(0)
+            assertEquals(space, linuxSpace.getString("id"))
+            assertTrue(linuxSpace.getJSONArray("peers").getJSONObject(0).isNull("name"))
+            cli("rename-device", original.device, "Phone")
+            cli("rename-space", space, "Workshop")
+            await { phone.status().spaceName(space) == "Workshop" }
+            assertEquals("Laptop", phone.status().spaces.single().peers.single().name)
+        }
+    }
+
     @Test fun offlineProjectMoveAndLinuxCompletion() = paired { phone ->
         val memo = phone.capture("Repair the deck")
         val source = phone.create("memo", "Plans\n[Deck](${memo.uri})")

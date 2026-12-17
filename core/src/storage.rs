@@ -100,6 +100,8 @@ pub(crate) struct SpaceConfig {
 pub(crate) struct Config {
     pub default: String,
     pub spaces: BTreeMap<String, SpaceConfig>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    device_names: BTreeMap<String, String>,
 }
 
 pub(crate) struct Store {
@@ -443,6 +445,7 @@ impl Store {
             let default = id();
             let config = Config {
                 default: default.clone(),
+                device_names: BTreeMap::new(),
                 spaces: BTreeMap::from([(
                     default,
                     SpaceConfig {
@@ -485,15 +488,72 @@ impl Store {
         self.generation += 1;
         Ok(())
     }
-    pub fn create_space(&mut self, name: &str) -> Result<Value> {
+    fn checked_space_name(name: &str) -> Result<&str> {
         let name = name.trim();
         if name.is_empty() || name.len() > 120 {
             return Err("Enter a space name (up to 120 bytes)".into());
         }
+        Ok(name)
+    }
+
+    pub fn create_space(&mut self, name: &str) -> Result<Value> {
+        let name = Self::checked_space_name(name)?;
         let space = id();
         self.add_space(&space, name, None)?;
         Ok(json!({"id":space,"name":name}))
     }
+
+    pub fn space_name(&self, id: &str) -> Option<String> {
+        let fallback = &self.config.spaces.get(id)?.name;
+        Some(
+            self.spaces
+                .get(id)
+                .and_then(|space| string(&space.doc.get_map("metadata"), "name"))
+                .unwrap_or_else(|| fallback.clone()),
+        )
+    }
+
+    pub fn rename_space(&mut self, id: &str, name: &str) -> Result<Value> {
+        let name = Self::checked_space_name(name)?;
+        if self.space_name(id).ok_or("Unknown space")? != name {
+            self.spaces
+                .get_mut(id)
+                .ok_or("Unknown space")?
+                .change(&[], |doc| {
+                    doc.get_map("metadata").insert("name", name)?;
+                    Ok(())
+                })?;
+            self.generation += 1;
+        }
+        Ok(json!({"id":id,"name":name}))
+    }
+
+    pub fn rename_device(&mut self, device: &str, name: &str) -> Result<Value> {
+        if !self
+            .config
+            .spaces
+            .values()
+            .any(|space| space.peers.contains_key(device))
+        {
+            return Err("Unknown paired device".into());
+        }
+        let name = name.trim();
+        if name.len() > 120 {
+            return Err("Enter a device name up to 120 bytes".into());
+        }
+        let name = (!name.is_empty()).then_some(name);
+        if self.config.device_names.get(device).map(String::as_str) != name {
+            let mut config = self.config.clone();
+            if let Some(name) = name {
+                config.device_names.insert(device.into(), name.into());
+            } else {
+                config.device_names.remove(device);
+            }
+            self.configure(config)?;
+        }
+        Ok(json!({"device":device,"name":name}))
+    }
+
     pub fn add_space(&mut self, id: &str, name: &str, peer: Option<(String, Peer)>) -> Result<()> {
         let mut config = self.config.clone();
         let mut opened = None;
@@ -506,6 +566,11 @@ impl Store {
                 && initial.name == "Personal"
                 && initial.peers.is_empty()
                 && self.spaces[&config.default].doc.get_map("notes").is_empty()
+                && self.spaces[&config.default]
+                    .doc
+                    .get_map("metadata")
+                    .get("name")
+                    .is_none()
                 && self.invites.is_empty()
             {
                 config.spaces.clear();
@@ -555,9 +620,11 @@ impl Store {
                 let peers: Vec<_> = s
                     .peers
                     .iter()
-                    .map(|(dev, p)| json!({"device":dev,"synced":p.synced,"error":p.error}))
+                    .map(|(dev, p)| {
+                        json!({"device":dev,"name":self.config.device_names.get(dev),"synced":p.synced,"error":p.error})
+                    })
                     .collect();
-                json!({"id":id,"name":s.name,"peers":peers})
+                json!({"id":id,"name":self.space_name(id),"peers":peers})
             })
             .collect();
         json!({"default":self.config.default,"device":self.key.public().to_string(),"spaces":spaces,"network":self.network,"generation":self.generation})
@@ -640,6 +707,68 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn space_rename_replicates_without_changing_identity() -> Result<()> {
+        let first = tempfile::tempdir()?;
+        let second = tempfile::tempdir()?;
+        let mut first = Store::open(first.path())?;
+        let mut second = Store::open(second.path())?;
+        let id = first.config.default.clone();
+        let note = first.write(
+            "capture",
+            &json!({"body":"Keep this note in the same space"}),
+        )?;
+        second.add_space(&id, "Personal", None)?;
+
+        first.rename_space(&id, "  Home  ")?;
+        assert!(first.rename_space(&id, "  ").is_err());
+        assert_eq!(first.config.default, id);
+        assert_eq!(first.note(note["id"].as_str().unwrap())?, note);
+        assert_eq!(second.space_name(&id).as_deref(), Some("Personal"));
+
+        let delta = first.spaces[&id].delta(&second.spaces[&id].version())?;
+        assert!(second.spaces.get_mut(&id).unwrap().merge(&delta)?);
+        assert_eq!(second.space_name(&id).as_deref(), Some("Home"));
+        assert_eq!(second.note(note["id"].as_str().unwrap())?, note);
+        let root = second.root.clone();
+        drop(second);
+        assert_eq!(Store::open(&root)?.space_name(&id).as_deref(), Some("Home"));
+        Ok(())
+    }
+
+    #[test]
+    fn device_names_are_local_and_apply_to_every_pairing() -> Result<()> {
+        let first = tempfile::tempdir()?;
+        let second = tempfile::tempdir()?;
+        let mut store = Store::open(first.path())?;
+        let mut other = Store::open(second.path())?;
+        let device = other.key.public().to_string();
+        let space = store.config.default.clone();
+        let work = store.create_space("Work")?;
+        let work = work["id"].as_str().unwrap();
+        for (space, name) in [(&*space, "Personal"), (work, "Work")] {
+            store.add_space(space, name, Some((device.clone(), Peer::default())))?;
+        }
+        other.add_space(
+            &space,
+            "Personal",
+            Some((store.key.public().to_string(), Peer::default())),
+        )?;
+        assert!(store.rename_device("unpaired", "Tablet").is_err());
+        store.rename_device(&device, "  Tablet  ")?;
+        let root = store.root.clone();
+        drop(store);
+        let mut store = Store::open(&root)?;
+        for space in store.status()["spaces"].as_array().unwrap() {
+            assert_eq!(space["peers"][0]["device"], device);
+            assert_eq!(space["peers"][0]["name"], "Tablet");
+        }
+        assert!(other.config.device_names.is_empty());
+        store.rename_device(&device, "")?;
+        assert!(store.status()["spaces"][0]["peers"][0]["name"].is_null());
+        Ok(())
+    }
 
     #[test]
     fn existing_directory_keeps_its_permissions() -> Result<()> {

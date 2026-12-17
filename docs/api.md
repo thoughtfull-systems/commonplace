@@ -16,8 +16,10 @@ The following examples show request → response shapes, including optional fiel
 - `{"op":"process","id":"id","inbox":false}` → Note (true requeues)
 - `{"op":"triage","id":"id","expected":"version","body":"abc","decision":"keep"}` → Note. In Inbox, apply a guarded edit and one decision in a single write. Decisions are `keep`, `task`, `project`, `trash`, and `skip`. Skip retains the Inbox flag. The body is optional.
 - `{"op":"markdown","body":"abc"}` → A read-only preview with `blocks`, rendered PNG `drawings`, and linked note `titles`.
-- `{"op":"status"}` → `{"default":"id","device":"public key","spaces":[{"id":"id","name":"Personal","peers":[{"device":"public key","synced":0,"error":""}]}],"network":"ready","generation":0}` (network also "starting" or an error message, synced 0 if never; generation increments on local data changes and remote merges. Poll status to refresh.)
+- `{"op":"status"}` → `{"default":"id","device":"public key","spaces":[{"id":"id","name":"Personal","peers":[{"device":"public key","name":null,"synced":0,"error":""}]}],"network":"ready","generation":0}` (network also "starting" or an error message, synced 0 if never; generation increments on local data changes and remote merges. Poll status to refresh.)
 - `{"op":"create_space","name":"Work"}` → `{"id":"id","name":"Work"}`
+- `{"op":"rename_space","space":"id","name":"Studio"}` → `{"id":"id","name":"Studio"}`. The name syncs with the space.
+- `{"op":"rename_device","device":"public key","name":"Tablet"}` → `{"device":"public key","name":"Tablet"}`. This label is local and applies wherever the device is paired. An empty name clears the label.
 - `{"op":"default","space":"id"}` → `{"ok":true}`
 - `{"op":"invite","space":"id"}` → `{"ticket":"commonplace:join/..."}` (private one-use ticket, valid 10 minutes while inviting device running, share securely, LAN)
 - `{"op":"join","ticket":"commonplace:join/..."}` → `{"id":"id","name":"Personal"}` (blocks up to ~20s, use background thread; makes joined space default if device had only pristine empty initial space, else set default explicitly)

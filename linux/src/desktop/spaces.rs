@@ -159,6 +159,30 @@ fn short_id(v: &Value) -> String {
     v.as_str().unwrap_or_default().chars().take(12).collect()
 }
 
+fn rename(ui: &Rc<Workspace>, title: &str, initial: &str, request: Value) {
+    let body = gtk::Box::new(Vertical, 0);
+    let fields = forms::group(&body);
+    if request["op"] == "rename_device" {
+        fields.set_description(Some(
+            "This name is only shown on this device. Leave it blank to show the device ID.",
+        ));
+    }
+    let name = adw::EntryRow::builder()
+        .title("Name")
+        .use_markup(false)
+        .activates_default(true)
+        .text(initial)
+        .build();
+    fields.add(&name);
+    forms::present(ui, title, "Save", &body, move |ui| {
+        let mut request = request.clone();
+        request["name"] = name.text().as_str().into();
+        call(&ui.core, request)?;
+        ui.refresh(true);
+        Ok(())
+    });
+}
+
 fn space_row(ui: &Rc<Workspace>, space: &Value, default: bool) -> adw::PreferencesGroup {
     let id = space["id"].as_str().unwrap_or_default().to_owned();
     let name = space["name"].as_str().unwrap_or_default().to_owned();
@@ -171,6 +195,22 @@ fn space_row(ui: &Rc<Workspace>, space: &Value, default: bool) -> adw::Preferenc
     } else {
         "On this device"
     });
+    let edit = compact_button("Rename");
+    edit.connect_clicked(glib::clone!(
+        #[weak]
+        ui,
+        #[strong]
+        id,
+        #[strong]
+        name,
+        move |_| rename(
+            &ui,
+            "Rename space",
+            &name,
+            json!({"op":"rename_space","space":id})
+        )
+    ));
+    row.add_suffix(&edit);
     if !default {
         let make_default = compact_button("Set default");
         make_default.connect_clicked(glib::clone!(
@@ -208,14 +248,38 @@ fn space_row(ui: &Rc<Workspace>, space: &Value, default: bool) -> adw::Preferenc
         for peer in peers {
             let info = adw::ActionRow::new();
             info.set_use_markup(false);
-            info.set_title(&format!("Paired device · {}", short_id(&peer["device"])));
+            let device = peer["device"].clone();
+            let id_prefix = short_id(&device);
+            let alias = peer["name"].as_str().unwrap_or_default().to_owned();
+            if alias.is_empty() {
+                info.set_title(&format!("Paired device · {id_prefix}"));
+            } else {
+                info.set_title(&alias);
+            }
             let message = match peer["error"].as_str().filter(|s| !s.is_empty()) {
                 Some(err) => format!("Last sync {} · {err}", timestamp(&peer["synced"])),
                 None => format!("Last sync {}", timestamp(&peer["synced"])),
             };
-            info.set_subtitle(&message);
+            info.set_subtitle(&if alias.is_empty() {
+                message
+            } else {
+                format!("{id_prefix} · {message}")
+            });
+            let edit = compact_button("Rename");
+            edit.connect_clicked(glib::clone!(
+                #[weak]
+                ui,
+                #[strong]
+                device,
+                move |_| rename(
+                    &ui,
+                    "Rename paired device",
+                    &alias,
+                    json!({"op":"rename_device","device":device})
+                )
+            ));
+            info.add_suffix(&edit);
             let remove = compact_button("Unpair");
-            let device = peer["device"].clone();
             remove.connect_clicked(glib::clone!(
                 #[weak]
                 ui,

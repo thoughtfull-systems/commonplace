@@ -18,6 +18,31 @@ fn capture_edit_process() {
 
     let work = call(&core, json!({"op":"create_space","name":"Work"})).unwrap();
     ui.refresh(true);
+    gtk::prelude::WidgetExt::activate_action(&ui.window, "win.spaces", None).unwrap();
+    let spaces_dialog = ui.window.visible_dialog().unwrap();
+    let work_row = find(&spaces_dialog, &|row: &adw::ActionRow| {
+        row.title() == "Work"
+    })
+    .unwrap();
+    find(&work_row, &|button: &gtk::Button| {
+        button.label().as_deref() == Some("Rename")
+    })
+    .unwrap()
+    .emit_clicked();
+    let rename = ui.window.visible_dialog().unwrap();
+    find_entry(&rename).unwrap().set_text("Studio");
+    rename
+        .default_widget()
+        .unwrap()
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    assert!(
+        spaces(&ui.status.borrow())
+            .iter()
+            .any(|space| space["id"] == work["id"] && space["name"] == "Studio")
+    );
+    spaces_dialog.close();
     ui.layout.scope.set_selected(2);
     ui.capture();
     ui.capture
