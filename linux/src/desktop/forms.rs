@@ -124,6 +124,171 @@ impl Picker {
     }
 }
 
+/// A selected note and an indexed search, with the selection kept in the form's draft.
+pub(super) struct NoteSearch {
+    pub(super) widget: gtk::Box,
+    pub(super) button: gtk::MenuButton,
+    selected: Rc<RefCell<Value>>,
+}
+
+impl NoteSearch {
+    pub(super) fn new(
+        ui: &Workspace,
+        current: &Value,
+        empty_label: &str,
+        prompt: &str,
+        request: Value,
+        eligible: impl Fn(&Value) -> bool + Clone + 'static,
+    ) -> Self {
+        let selected = Rc::new(RefCell::new(current.clone()));
+        let core = ui.core.clone();
+        let status = ui.status.borrow().clone();
+        let caption = move |note: &Value| {
+            format!(
+                "{}  ·  {}",
+                details::title(note),
+                space_name(&status, &note["space"])
+            )
+        };
+        let initial = if current.is_null() {
+            empty_label.to_owned()
+        } else {
+            call(&core, json!({"op":"get","id":current}))
+                .map(|note| caption(&note))
+                .unwrap_or_else(|_| "Unavailable on this device".into())
+        };
+        let widget = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        widget.set_hexpand(true);
+        let title = layout::label(&initial, "body");
+        title.set_hexpand(true);
+        title.set_max_width_chars(36);
+        widget.append(&title);
+        let button = gtk::MenuButton::builder()
+            .label("Search…")
+            .tooltip_text(prompt)
+            .build();
+        button.update_property(&[gtk::accessible::Property::Label(prompt)]);
+        widget.append(&button);
+        let clear = gtk::Button::with_label("Clear");
+        clear.set_visible(!current.is_null());
+        widget.append(&clear);
+
+        let set_selection = glib::clone!(
+            #[strong]
+            selected,
+            #[weak]
+            title,
+            #[weak]
+            clear,
+            move |id: Value, label: &str| {
+                clear.set_visible(!id.is_null());
+                selected.replace(id);
+                title.set_label(label);
+            }
+        );
+        let clear_selection = set_selection.clone();
+        let empty = empty_label.to_owned();
+        clear.connect_clicked(move |_| clear_selection(Value::Null, &empty));
+
+        let popup = gtk::Popover::new();
+        let contents = gtk::Box::new(Vertical, 8);
+        let search = gtk::SearchEntry::builder().placeholder_text(prompt).build();
+        contents.append(&search);
+        let results = gtk::Box::new(Vertical, 2);
+        let scroll = layout::scroll(&results);
+        scroll.set_min_content_width(320);
+        scroll.set_max_content_height(300);
+        scroll.set_propagate_natural_height(true);
+        contents.append(&scroll);
+        let message = layout::label("", "dimmed");
+        message.set_wrap(true);
+        message.set_ellipsize(gtk::pango::EllipsizeMode::None);
+        contents.append(&message);
+        popup.set_child(Some(&contents));
+        button.set_popover(Some(&popup));
+
+        let refresh = glib::clone!(
+            #[weak]
+            results,
+            #[weak]
+            message,
+            #[weak]
+            popup,
+            move |search: &gtk::SearchEntry| {
+                while let Some(child) = results.first_child() {
+                    results.remove(&child);
+                }
+                let mut request = request.clone();
+                request["query"] = json!(search.text().trim());
+                let response = match call(&core, request) {
+                    Ok(response) => response,
+                    Err(error) => {
+                        message.set_label(&error);
+                        message.set_visible(true);
+                        return;
+                    }
+                };
+                let mut notes = response["notes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|note| eligible(note));
+                let mut shown = 0;
+                for note in notes.by_ref().take(50) {
+                    let label = caption(note);
+                    let id = note["id"].clone();
+                    let item = gtk::Button::with_label(&label);
+                    item.add_css_class("flat");
+                    if let Some(child) = item.child().and_downcast::<gtk::Label>() {
+                        child.set_xalign(0.0);
+                        child.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                        child.set_max_width_chars(42);
+                    }
+                    let select = set_selection.clone();
+                    item.connect_clicked(glib::clone!(
+                        #[weak]
+                        popup,
+                        move |_| {
+                            select(id.clone(), &label);
+                            popup.popdown();
+                        }
+                    ));
+                    results.append(&item);
+                    shown += 1;
+                }
+                let text = if shown == 0 {
+                    "No matching notes"
+                } else if notes.next().is_some() {
+                    "Enter more search terms to narrow the results."
+                } else {
+                    ""
+                };
+                message.set_label(text);
+                message.set_visible(!text.is_empty());
+            }
+        );
+        search.connect_search_changed(refresh.clone());
+        popup.connect_map(glib::clone!(
+            #[weak]
+            search,
+            move |_| {
+                search.set_text("");
+                refresh(&search);
+                search.grab_focus();
+            }
+        ));
+        Self {
+            widget,
+            button,
+            selected,
+        }
+    }
+
+    pub(super) fn value(&self) -> Value {
+        self.selected.borrow().clone()
+    }
+}
+
 pub(super) fn notes(ui: &Workspace) -> Vec<Value> {
     let mut result = ui
         .request(json!({"op":"list","view":"all"}))
@@ -319,6 +484,7 @@ pub(super) fn date(group: &adw::PreferencesGroup, label: &str, value: &Value) ->
         .title(label)
         .text(value.as_str().unwrap_or_default())
         .build();
+    row.add_css_class("date-row");
     let button = gtk::MenuButton::builder()
         .icon_name("x-office-calendar-symbolic")
         .tooltip_text("Pick a date")
@@ -327,23 +493,38 @@ pub(super) fn date(group: &adw::PreferencesGroup, label: &str, value: &Value) ->
         .build();
     let popup = gtk::Popover::new();
     let calendar = gtk::Calendar::new();
-    if let Some(day) = value.as_str()
-        && let Ok(dt) = glib::DateTime::from_iso8601(&format!("{day}T12:00:00Z"), None)
-    {
-        calendar.select_day(&dt);
-    }
-    calendar.connect_day_selected(glib::clone!(
+    popup.connect_visible_notify(glib::clone!(
         #[weak]
         row,
         #[weak]
-        popup,
-        move |cal| {
-            if let Ok(value) = cal.date().format("%Y-%m-%d") {
-                row.set_text(&value);
+        calendar,
+        move |popup| {
+            if popup.is_visible()
+                && let Ok(day) =
+                    glib::DateTime::from_iso8601(&format!("{}T12:00:00Z", row.text().trim()), None)
+                        .or_else(|_| glib::DateTime::now_local())
+            {
+                calendar.select_day(&day);
             }
-            popup.popdown();
         }
     ));
+    connect_calendar_selection(
+        &calendar,
+        glib::clone!(
+            #[weak]
+            row,
+            #[weak]
+            popup,
+            #[weak]
+            calendar,
+            move || {
+                if let Ok(value) = calendar.date().format("%Y-%m-%d") {
+                    row.set_text(&value);
+                }
+                popup.popdown();
+            }
+        ),
+    );
     popup.set_child(Some(&calendar));
     button.set_popover(Some(&popup));
     row.add_suffix(&button);
@@ -351,7 +532,51 @@ pub(super) fn date(group: &adw::PreferencesGroup, label: &str, value: &Value) ->
     row
 }
 
-pub(super) fn optional(row: &adw::EntryRow) -> Value {
+// GtkCalendar changes the selected day on press, but clicking the selected
+// day again does not emit day-selected. Commit the date on release instead.
+pub(super) fn connect_calendar_selection(
+    calendar: &gtk::Calendar,
+    pick: impl Fn() + Clone + 'static,
+) {
+    let click = gtk::GestureClick::new();
+    click.set_name(Some("calendar-date-selection"));
+    let pick_day = pick.clone();
+    click.connect_released(glib::clone!(
+        #[weak]
+        calendar,
+        move |_, _, x, y| {
+            if calendar
+                .pick(x, y, gtk::PickFlags::DEFAULT)
+                .is_some_and(|day| day.has_css_class("day-number"))
+            {
+                pick_day();
+            }
+        }
+    ));
+    calendar.add_controller(click);
+
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed(move |controller, key, _, modifiers| {
+        use gtk::gdk::{Key, ModifierType};
+        if controller
+            .widget()
+            .is_some_and(|calendar| calendar.has_focus())
+            && matches!(key, Key::Return | Key::KP_Enter | Key::space)
+            && !modifiers.intersects(
+                ModifierType::CONTROL_MASK | ModifierType::ALT_MASK | ModifierType::SUPER_MASK,
+            )
+        {
+            pick();
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
+        }
+    });
+    calendar.add_controller(keys);
+}
+
+pub(super) fn optional(row: &impl IsA<gtk::Editable>) -> Value {
     let value = row.text();
     if value.trim().is_empty() {
         Value::Null
@@ -390,20 +615,19 @@ pub(super) fn details(ui: &Rc<Workspace>) {
     );
     let all = notes(ui);
     let project = if note["kind"] == "task" && note["series"].is_null() {
-        let options = all
-            .iter()
-            .filter(|n| {
-                n["kind"] == "project"
-                    && n["space"] == note["space"]
-                    && (n["archived"] != true || n["id"] == note["project"])
-            })
-            .map(|n| (n["id"].clone(), details::title(n).to_owned()));
-        Some(Picker::new(
-            &fields,
-            "Project",
-            std::iter::once((Value::Null, "Standalone".to_owned())).chain(options),
+        let current = note["project"].clone();
+        let picker = NoteSearch::new(
+            ui,
             &note["project"],
-        ))
+            "Standalone",
+            "Search projects",
+            json!({"op":"list","kind":"project","space":note["space"]}),
+            move |n| n["archived"] != true || n["id"] == current,
+        );
+        let row = adw::ActionRow::builder().title("Project").build();
+        row.add_suffix(&picker.widget);
+        fields.add(&row);
+        Some(picker)
     } else {
         None
     };
@@ -468,24 +692,26 @@ pub(super) fn details(ui: &Rc<Workspace>) {
         menu.set_popover(Some(&popup));
         reason.add_suffix(&menu);
     }
-    let tasks = all
-        .iter()
-        .filter(|n| n["kind"] == "task" && n["id"] != note["id"])
-        .map(|n| note_option(ui, n));
-    let prerequisite = Picker::new(
-        &wait,
-        "Prerequisite",
-        std::iter::once((Value::Null, "Choose a task".to_owned())).chain(tasks),
+    let id = note["id"].clone();
+    let prerequisite = NoteSearch::new(
+        ui,
         &note["blocked-by"],
+        "Choose a task",
+        "Search tasks",
+        json!({"op":"list","kind":"task"}),
+        move |n| n["id"] != id,
     );
+    let prerequisite_row = adw::ActionRow::builder().title("Prerequisite").build();
+    prerequisite_row.add_suffix(&prerequisite.widget);
+    wait.add(&prerequisite_row);
     let toggle = glib::clone!(
         #[strong]
         reason,
-        #[strong(rename_to=picker)]
-        prerequisite.row,
+        #[strong]
+        prerequisite_row,
         move |mode: &adw::ComboRow| {
             reason.set_visible(mode.selected() == 1);
-            picker.set_visible(mode.selected() == 2);
+            prerequisite_row.set_visible(mode.selected() == 2);
         }
     );
     toggle(&mode);

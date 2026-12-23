@@ -697,7 +697,9 @@ impl Store {
             _ => return Err("Unknown write operation".into()),
         };
         self.generation += 1;
-        if matches!(op, "series" | "update" | "skip" | "copy") {
+        if matches!(op, "series" | "update" | "skip" | "copy")
+            || (op == "triage" && req["completed"] == true)
+        {
             self.catch_up(req)?;
         }
         self.note(&id)

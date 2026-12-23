@@ -32,7 +32,7 @@ Note IDs and `commonplace:note/<id>` links work interchangeably. For a guarded e
 
 ## Inbox review and workspaces
 
-Select **Start Inbox review** on Linux (**Ctrl+I**) or **Inbox** in the Android tab bar. A dedicated screen shows one queued note at a time, oldest first. Edit it and choose **Keep memo**, **Make task**, **Make project**, **Trash**, or **Skip** to advance. **Ctrl+Enter** processes the current item and advances. **Exit** saves any edit, leaves the item queued, and returns to where you started. Captures made during a review appear in the next pass.
+Select **Start Inbox review** on Linux (**Ctrl+I**) or **Inbox** in the Android tab bar. A dedicated screen shows one queued note at a time, oldest first. Edit the full Markdown note and choose **Memo**, **Task**, or **Project**. For tasks and projects, set status, scheduled and due dates, completion, and waiting information. Tasks can also be assigned to a parent project. All fields remain editable until you choose **Process** (**Ctrl+Enter**), **Skip**, **Archive**, or **Trash**. Process saves the selected type and fields and removes the item from Inbox. Skip and Exit save edits while leaving the item queued, so you can reconsider its type during the next review. Captures made during a review appear in the next pass.
 
 The **Memos**, **Tasks**, and **Journals** tabs each take up the full window. Open a note to read or edit it and use **Back** to return to the list.
 

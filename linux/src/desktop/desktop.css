@@ -66,21 +66,16 @@
   border-radius: 11px;
 }
 .classic-chart { padding: 13px; }
-.inbox-title {
-  background: transparent;
-  border-radius: 6px;
-  box-shadow: none;
-  padding: 0;
-  color: var(--window-fg-color);
-  font-size: 30px;
-  font-weight: 700;
-}
-.inbox-title-toggle { min-height: 0; padding: 0; border: 0; }
-.inbox-editor { background: var(--cp-surface); border: 1px solid var(--cp-line); border-radius: 8px; }
-.inbox-progress trough { background: var(--cp-line); min-height: 4px; border: 0; }
-.inbox-progress progress { background: var(--accent-bg-color); min-height: 4px; border: 0; }
+.inbox-editor { background: var(--cp-surface); border: 1px solid var(--cp-line); border-radius: 0; box-shadow: 0 2px 5px alpha(black, 0.08); }
 .inbox-footer { border-top: 1px solid var(--cp-line); padding-top: 10px; }
-.inbox-footer flowboxchild { padding: 0; }
+.date-row .edit-icon {
+  opacity: 0;
+  -gtk-icon-size: 1px;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+}
 textview.memo-text, textview.memo-text text { background-color: transparent; color: var(--window-fg-color); }
 textview.memo-text { font-size: 1.13em; }
 statuspage image { color: var(--accent-color); }

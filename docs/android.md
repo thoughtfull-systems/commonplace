@@ -40,7 +40,7 @@ Production uses `systems.thoughtfull.commonplace.next` and can run alongside Com
 
 - Open **Commonplace Dev** and tap **Capture**. You can also share plain text from another app, long-press the launcher icon for **Quick capture**, or add its tile from the Quick Settings editor.
 - **Save memo** writes to the device's default space even if you were browsing another space. This works offline. The first line supplies the title.
-- Tap **Inbox** in the bottom tab bar for a full-screen pass through the queue, one note at a time. Keep, convert, trash, or skip it to advance. **Exit** saves changes to the current item, leaves it queued, and returns to your workspace.
+- Tap **Inbox** in the bottom tab bar for a full-screen pass through the queue, one note at a time. Edit the Markdown and choose Memo, Task or Project. Set the work fields before tapping **Process**, **Skip**, **Archive**, or **Trash** to advance. **Exit** saves changes to the current item, leaves it queued, and returns to your workspace.
 - **Memos → New memo** and **Tasks → New work** create notes outside Inbox in the capture default. In a project, **Add task** creates the task in the project’s space.
 - Memos autosave Markdown. Choose **Preview** for rendered formatting, list tables, math, and Mermaid. Enter continues Markdown lists, including inside a list table. If a peer changed the note while you were typing, **Save a copy in Inbox** preserves the draft. **More → Trash** opens trashed notes.
 

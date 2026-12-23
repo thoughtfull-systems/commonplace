@@ -55,12 +55,49 @@ class FollowThroughTest {
             assertEquals("task", updated.kind)
             assertFalse(updated.inbox)
             assertEquals(updated, app.list("execute").single())
+            val inbox = app.capture("Buy seeds")
+            val project = app.create("project", "Garden")
+            val due = LocalDate.now().plusDays(2).toString()
+            val pending = app.triage(inbox.id, inbox.version, inbox.body, "skip",
+                "kind" to "task", "project" to project.id, "due-on" to due,
+                "blocked-by" to updated.id)
+            assertTrue(pending.inbox)
+            assertEquals(project.id, pending.project)
+            assertEquals(due, pending.due)
+            assertEquals(updated.id, pending.blocker)
+            val sorted = app.triage(pending.id, pending.version, pending.body, "keep",
+                "status" to "maybe", "blocked-by" to null)
+            assertFalse(sorted.inbox)
+            assertEquals("maybe", sorted.status)
+            assertNull(sorted.blocker)
             val draft = "- [x] 🌱"
             val previous = TextFieldValue(draft, TextRange(draft.length))
             val typed = TextFieldValue("$draft\n", TextRange(draft.length + 1))
             val next = continueMarkdownList(previous, typed)
             assertEquals("$draft\n- [ ] ", next.text)
             assertEquals(next.text.length, next.selection.start)
+        }
+    }
+
+    @Test fun inboxDraftCanBecomeMemoAfterReopening() = runBlocking {
+        val directory = data.newFolder()
+        val id = Library(directory).use { app ->
+            val note = app.capture("An idea")
+            val pending = app.triage(note.id, note.version, note.body, "skip",
+                "kind" to "task", "due-on" to "2027-01-01", "waiting-for" to "Reply")
+            assertEquals("task", pending.kind)
+            assertTrue(pending.inbox)
+            pending.id
+        }
+        Library(directory).use { app ->
+            val pending = app.get(id)
+            val memo = app.triage(id, pending.version, pending.body, "keep", "kind" to "memo")
+            assertEquals(id, memo.id)
+            assertEquals("memo", memo.kind)
+            assertEquals("An idea", memo.body)
+            assertNull(memo.due)
+            assertNull(memo.waiting)
+            assertFalse(memo.inbox)
         }
     }
 

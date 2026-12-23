@@ -10,6 +10,7 @@ fn capture_edit_process() {
         .build();
     app.register(gio::Cancellable::NONE).unwrap();
     layout::install_style();
+    date_picker_accepts_selected_day();
     let library = tempfile::tempdir().unwrap();
     let core = Arc::new(Core::open(library.path()).unwrap());
     let ui = Workspace::new(&app, core.clone());
@@ -74,23 +75,24 @@ fn capture_edit_process() {
         .emit_clicked()
     };
     let editor = find(review, &|_: &gtk::TextView| true).unwrap();
-    let title = find(review, &|entry: &gtk::Entry| {
-        entry.widget_name() == "inbox-title"
+    assert_eq!(text(&editor), "# Example\nA thought to revisit");
+    let kind = find(review, &|widget: &gtk::DropDown| {
+        widget.widget_name() == "inbox-type"
     })
     .unwrap();
-    assert_eq!(title.text(), "# Example");
-    assert_eq!(text(&editor), "A thought to revisit");
-    editor.buffer().set_text("Processed from Inbox review");
-    click("Keep memo");
-    assert_eq!(title.text(), "Leave in Inbox");
-    assert!(text(&editor).is_empty());
+    assert_eq!(kind.selected(), 0);
+    editor
+        .buffer()
+        .set_text("# Example\nProcessed from Inbox review");
+    click("Process");
+    assert_eq!(text(&editor), "Leave in Inbox");
     let incoming = call(
         &core,
         json!({"op":"capture","body":"Arrived during review"}),
     )
     .unwrap();
     click("Skip");
-    click("Done");
+    click("Close review");
     ui.refresh(true);
     assert_eq!(
         ui.layout.pages.visible_child_name().as_deref(),
@@ -105,14 +107,17 @@ fn capture_edit_process() {
     );
     assert_eq!(ui.current.borrow()["id"], captured["id"]);
     assert_eq!(ui.current.borrow()["inbox"], false);
+    assert_eq!(ui.current.borrow()["kind"], "memo");
 
     gtk::prelude::WidgetExt::activate_action(&ui.window, "win.inbox-review", None).unwrap();
-    let title = find(review, &|entry: &gtk::Entry| {
-        entry.widget_name() == "inbox-title"
+    let editor = find(review, &|_: &gtk::TextView| true).unwrap();
+    assert_eq!(text(&editor), "Leave in Inbox");
+    editor.buffer().set_text("Save before leaving");
+    let kind = find(review, &|widget: &gtk::DropDown| {
+        widget.widget_name() == "inbox-type"
     })
     .unwrap();
-    assert_eq!(title.text(), "Leave in Inbox");
-    title.set_text("Save before leaving");
+    kind.set_selected(1);
     find(review, &|button: &gtk::Button| {
         button.widget_name() == "inbox-exit"
     })
@@ -126,6 +131,25 @@ fn capture_edit_process() {
     let result = call(&core, json!({"op":"get","id":skipped["id"]})).unwrap();
     assert_eq!(result["inbox"], true);
     assert_eq!(result["body"], "Save before leaving");
+    assert_eq!(result["kind"], "task");
+
+    gtk::prelude::WidgetExt::activate_action(&ui.window, "win.inbox-review", None).unwrap();
+    let kind = find(review, &|widget: &gtk::DropDown| {
+        widget.widget_name() == "inbox-type"
+    })
+    .unwrap();
+    assert_eq!(kind.selected(), 1);
+    kind.set_selected(0);
+    click("Process");
+    let memo = call(&core, json!({"op":"get","id":skipped["id"]})).unwrap();
+    assert_eq!(memo["kind"], "memo");
+    assert_eq!(memo["inbox"], false);
+    assert_eq!(memo["body"], "Save before leaving");
+    find(review, &|button: &gtk::Button| {
+        button.widget_name() == "inbox-exit"
+    })
+    .unwrap()
+    .emit_clicked();
     for note in [skipped, incoming] {
         call(&core, json!({"op":"update","id":note["id"],"trashed":true})).unwrap();
     }
@@ -198,13 +222,29 @@ fn follow_through(ui: &Rc<Workspace>, work: &Value, original: &Value) {
     let id = &project["id"];
     run("win.inbox-review");
     let inbox = &ui.layout.inbox;
+    let drop = |name: &str| {
+        find(inbox, &|widget: &gtk::DropDown| {
+            widget.widget_name() == name
+        })
+        .unwrap()
+    };
+    drop("inbox-type").set_selected(1);
+    let due = find(inbox, &|widget: &gtk::MenuButton| {
+        widget.widget_name() == "inbox-due-picker"
+    })
+    .unwrap();
+    find(&due.popover().unwrap(), &|entry: &gtk::Entry| {
+        entry.widget_name() == "inbox-due"
+    })
+    .unwrap()
+    .set_text("2000-01-01");
     find(inbox, &|b: &gtk::Button| {
-        b.label().as_deref() == Some("Make task")
+        b.label().as_deref() == Some("Process")
     })
     .unwrap()
     .emit_clicked();
     find(inbox, &|b: &gtk::Button| {
-        b.label().as_deref() == Some("Done")
+        b.label().as_deref() == Some("Close review")
     })
     .unwrap()
     .emit_clicked();
@@ -212,6 +252,9 @@ fn follow_through(ui: &Rc<Workspace>, work: &Value, original: &Value) {
     assert!(ui.current.borrow().is_null());
     ui.select(0);
     assert_eq!(ui.current.borrow()["id"], *id);
+    assert_eq!(ui.current.borrow()["due-on"], "2000-01-01");
+    call(&ui.core, json!({"op":"update","id":id,"due-on":null})).unwrap();
+    ui.refresh(true);
     run("win.to-project");
     assert_eq!(ui.current.borrow()["kind"], "project");
     run("win.plan");
@@ -252,6 +295,87 @@ fn follow_through(ui: &Rc<Workspace>, work: &Value, original: &Value) {
         *original
     );
 
+    let capture = call(
+        &ui.core,
+        json!({"op":"capture","body":"Order garden supplies"}),
+    )
+    .unwrap();
+    run("win.inbox-review");
+    drop("inbox-type").set_selected(1);
+    let search_for = |name: &str, query: &str, title: &str| {
+        let button = find(inbox, &|widget: &gtk::MenuButton| {
+            widget.widget_name() == name
+        })
+        .unwrap();
+        let popup = button.popover().unwrap();
+        let search = find(&popup, &|_: &gtk::SearchEntry| true).unwrap();
+        search.set_text("unmatchablepickerquery");
+        search.emit_by_name::<()>("search-changed", &[]);
+        assert!(
+            find(&popup, &|label: &gtk::Label| label.text()
+                == "No matching notes")
+            .is_some()
+        );
+        search.set_text(query);
+        search.emit_by_name::<()>("search-changed", &[]);
+        find(&popup, &|button: &gtk::Button| {
+            button.label().is_some_and(|label| label.starts_with(title))
+        })
+        .unwrap()
+        .emit_clicked();
+    };
+    search_for("inbox-parent-search", "Kitchen", "Kitchen garden");
+    drop("inbox-status").set_selected(2);
+    drop("inbox-waiting").set_selected(2);
+    search_for("inbox-blocker-search", "seeds", "Buy seeds");
+    let before = call(&ui.core, json!({"op":"get","id":capture["id"]})).unwrap();
+    assert_eq!(before["kind"], "memo");
+    assert_eq!(before["inbox"], true);
+    find(inbox, &|button: &gtk::Button| {
+        button.label().as_deref() == Some("Skip")
+    })
+    .unwrap()
+    .emit_clicked();
+    find(inbox, &|button: &gtk::Button| {
+        button.label().as_deref() == Some("Close review")
+    })
+    .unwrap()
+    .emit_clicked();
+    let skipped = call(&ui.core, json!({"op":"get","id":capture["id"]})).unwrap();
+    assert_eq!(skipped["kind"], "task");
+    assert_eq!(skipped["project"], *id);
+    assert_eq!(skipped["status"], "maybe");
+    assert_eq!(skipped["blocked-by"], child["id"]);
+    assert_eq!(skipped["inbox"], true);
+    run("win.inbox-review");
+    assert_eq!(drop("inbox-status").selected(), 2);
+    assert_eq!(drop("inbox-waiting").selected(), 2);
+    drop("inbox-waiting").set_selected(1);
+    find(inbox, &|row: &gtk::Entry| {
+        row.widget_name() == "inbox-reason"
+    })
+    .unwrap()
+    .set_text("Supplier");
+    for label in ["Process", "Close review"] {
+        find(inbox, &|button: &gtk::Button| {
+            button.label().as_deref() == Some(label)
+        })
+        .unwrap()
+        .emit_clicked();
+    }
+    let sorted = call(&ui.core, json!({"op":"get","id":capture["id"]})).unwrap();
+    assert_eq!(sorted["project"], *id);
+    assert_eq!(sorted["space"], work["id"]);
+    assert_eq!(sorted["waiting-for"], "Supplier");
+    assert!(sorted["blocked-by"].is_null());
+    assert_eq!(sorted["status"], "maybe");
+    assert_eq!(sorted["inbox"], false);
+    call(
+        &ui.core,
+        json!({"op":"update","id":sorted["id"],"trashed":true}),
+    )
+    .unwrap();
+
     ui.visit(child["id"].as_str().unwrap());
     run("win.details");
     let dialog = ui.window.visible_dialog().unwrap();
@@ -273,6 +397,61 @@ fn follow_through(ui: &Rc<Workspace>, work: &Value, original: &Value) {
     assert_eq!(children()["notes"][0]["archived"], true);
     ui.open(original.as_str());
     assert_eq!(ui.current.borrow()["links"][0], *id);
+}
+
+fn date_picker_accepts_selected_day() {
+    let group = adw::PreferencesGroup::new();
+    let row = forms::date(&group, "Due", &Value::Null);
+    let window = gtk::Window::builder()
+        .default_width(400)
+        .child(&group)
+        .build();
+    window.present();
+    let wait_for_layout = |widget: &gtk::Widget| {
+        let context = glib::MainContext::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !widget.is_mapped() || widget.width() == 0 {
+            while context.pending() {
+                context.iteration(false);
+            }
+            assert!(std::time::Instant::now() < deadline, "Widget has no layout");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    let button = find(&row, &|button: &gtk::MenuButton| {
+        button.tooltip_text().as_deref() == Some("Pick a date")
+    })
+    .unwrap();
+    wait_for_layout(button.upcast_ref());
+    let pencil = find(&row, &|image: &gtk::Image| image.has_css_class("edit-icon")).unwrap();
+    assert!(pencil.measure(gtk::Orientation::Horizontal, -1).0 <= 1);
+    button.popup();
+    let calendar = find(&button.popover().unwrap(), &|_: &gtk::Calendar| true).unwrap();
+    let day = find(&calendar, &|label: &gtk::Label| {
+        label.has_css_class("day-number") && label.has_css_class("today")
+    })
+    .expect("today's calendar cell");
+    wait_for_layout(day.upcast_ref());
+    let today = glib::DateTime::now_local()
+        .unwrap()
+        .format("%Y-%m-%d")
+        .unwrap();
+    assert_eq!(calendar.date().format("%Y-%m-%d").unwrap(), today);
+    assert!(row.text().is_empty());
+
+    let bounds = day.compute_bounds(&calendar).unwrap();
+    let x = f64::from(bounds.x() + bounds.width() / 2.0);
+    let y = f64::from(bounds.y() + bounds.height() / 2.0);
+    let controller = calendar
+        .observe_controllers()
+        .iter::<glib::Object>()
+        .filter_map(Result::ok)
+        .filter_map(|controller| controller.downcast::<gtk::EventController>().ok())
+        .find(|controller| controller.name().as_deref() == Some("calendar-date-selection"))
+        .unwrap();
+    controller.emit_by_name::<()>("released", &[&1i32, &x, &y]);
+    assert_eq!(row.text(), today);
+    window.destroy();
 }
 
 fn find_entry(widget: &impl IsA<gtk::Widget>) -> Option<adw::EntryRow> {

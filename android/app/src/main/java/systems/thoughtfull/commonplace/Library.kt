@@ -131,8 +131,10 @@ class Library(directory: File) : AutoCloseable {
     }.associateBy { it.id }
     suspend fun edit(id: String, body: String, version: String) =
         call("edit", "id" to id, "body" to body, "expected" to version).note()
-    suspend fun triage(id: String, version: String, body: String, decision: String) =
-        call("triage", "id" to id, "expected" to version, "body" to body, "decision" to decision).note()
+    suspend fun triage(id: String, version: String, body: String, decision: String, vararg fields: Pair<String, Any?>) =
+        call("triage", "id" to id, "expected" to version, "body" to body, "decision" to decision,
+            "today" to LocalDate.now().toString(),
+            *fields.map { (field, value) -> field to (value ?: JSONObject.NULL) }.toTypedArray()).note()
     suspend fun process(id: String, inbox: Boolean) =
         call("process", "id" to id, "inbox" to inbox).note()
 }

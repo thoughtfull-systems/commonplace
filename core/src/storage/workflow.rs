@@ -88,7 +88,6 @@ impl Store {
             None
         };
         let creating = op == "create";
-        let converting = op == "convert" || matches!(decision, Some("task" | "project"));
         let key = if creating {
             id()
         } else {
@@ -119,9 +118,14 @@ impl Store {
         };
         let kind = match (op, decision) {
             (_, Some(kind @ ("task" | "project"))) => kind,
+            ("triage", _) if req.get("kind").is_some() => field(req, "kind")?,
             ("update" | "skip" | "triage", _) => field(&old, "kind")?,
             _ => field(req, "kind")?,
         };
+        let converting = op == "convert"
+            || matches!(decision, Some("task" | "project"))
+            || (decision.is_some() && old["kind"] != kind);
+        let mut move_for_parent = false;
         if op == "skip" && (old["series"].is_null() || old["completed"] == true) {
             return Err("Choose an open recurring task to skip".into());
         }
@@ -133,13 +137,21 @@ impl Store {
         if creating && !matches!(kind, "memo" | "project" | "task") {
             return Err("Choose memo, task, or project".into());
         }
+        let inbox_type_change = decision.is_some()
+            && old["kind"] != kind
+            && matches!(old["kind"].as_str(), Some("memo" | "task" | "project"))
+            && matches!(kind, "memo" | "task" | "project");
         if converting
+            && !inbox_type_change
             && !matches!(
                 (old["kind"].as_str(), kind),
                 (Some("memo"), "task" | "project") | (Some("task"), "project")
             )
         {
             return Err("A memo can become a task or project. A task can become a project.".into());
+        }
+        if inbox_type_change && old["kind"] == "project" && self.group(&key)?.1.len() > 1 {
+            return Err("Move the project's tasks and series out before changing its type".into());
         }
         if converting
             && old["kind"] == "task"
@@ -152,14 +164,25 @@ impl Store {
                 })
             })
         {
-            return Err("Clear the tasks waiting on this prerequisite before promoting it".into());
+            return Err(
+                "Clear the tasks waiting on this prerequisite before changing its type".into(),
+            );
         }
         for name in req.as_object().ok_or("Expected note fields")?.keys() {
             if decision.is_some() {
                 if !matches!(
                     name.as_str(),
-                    "op" | "id" | "decision" | "body" | "expected"
-                ) {
+                    "op" | "id"
+                        | "decision"
+                        | "body"
+                        | "expected"
+                        | "kind"
+                        | "today"
+                        | "archived"
+                        | "planning"
+                ) && !(matches!(kind, "task" | "project")
+                    && WORK_FIELDS.contains(&name.as_str()))
+                {
                     return Err(format!("Unexpected Inbox field: {name}").into());
                 }
                 continue;
@@ -199,11 +222,18 @@ impl Store {
         }
         if converting {
             changes.insert("kind", kind.into());
-            changes.insert("inbox", false.into());
+            if decision != Some("skip") {
+                changes.insert("inbox", false.into());
+            }
             changes.insert("modified", now().into());
             if kind == "project" {
                 changes.insert("project", Value::Null);
                 changes.insert("position", Value::Null);
+            }
+            if kind == "memo" {
+                for name in WORK_FIELDS.into_iter().chain(["position", "completed-on"]) {
+                    changes.insert(name, Value::Null);
+                }
             }
         }
         if let Some(status) = req.get("status") {
@@ -227,6 +257,9 @@ impl Store {
                 if kind != "task" {
                     return Err("Only tasks may belong to a project".into());
                 }
+                if parent == key {
+                    return Err("A task cannot be its own project".into());
+                }
                 let p = self.note(parent)?;
                 if p["kind"] != "project" || p["trashed"] == true || p["archived"] == true {
                     return Err("Choose an unarchived project outside Trash".into());
@@ -235,7 +268,12 @@ impl Store {
                     space = field(&p, "space")?.to_owned();
                 }
                 if p["space"] != space {
-                    return Err("Move the task to the project's space first".into());
+                    if decision.is_some() && old["project"].is_null() && old["series"].is_null() {
+                        space = field(&p, "space")?.to_owned();
+                        move_for_parent = true;
+                    } else {
+                        return Err("Move the task to the project's space first".into());
+                    }
                 }
             }
             if old["project"].as_str() != project {
@@ -298,6 +336,9 @@ impl Store {
         } else {
             vec![]
         };
+        if move_for_parent {
+            self.move_group(&key, &space)?;
+        }
         let db = self.spaces.get_mut(&space).ok_or("Unknown space")?;
         let reindex = if creating || changes.contains_key("body") {
             std::slice::from_ref(&key)
@@ -441,6 +482,117 @@ mod tests {
             )
             .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn inbox_sorting_can_apply_work_fields_and_move_to_a_project() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut db = Store::open(tmp.path())?;
+        let home = db.config.default.clone();
+        let work = db.create_space("Work")?;
+        db.set_default(field(&work, "id")?)?;
+        let project = db.write("create", &json!({"kind":"project","body":"Garden"}))?;
+        db.set_default(&home)?;
+        let capture = db.write("capture", &json!({"body":"Buy seeds"}))?;
+        let req = json!({"id":capture["id"],"expected":capture["version"],"decision":"skip","kind":"task",
+            "project":project["id"],"scheduled-on":"2027-01-03","due-on":"2027-01-05","waiting-for":"Supplier"});
+        let draft = db.write("triage", &req)?;
+        assert_eq!(draft["inbox"], true);
+        assert_eq!(draft["id"], capture["id"]);
+        assert_eq!(draft["space"], project["space"]);
+        assert_eq!(draft["project"], project["id"]);
+        assert_eq!(draft["scheduled-on"], "2027-01-03");
+        assert_eq!(draft["due-on"], "2027-01-05");
+        assert_eq!(draft["waiting-for"], "Supplier");
+        let req = json!({"id":draft["id"],"expected":draft["version"],"decision":"keep","status":"someday","waiting-for":null});
+        let sorted = db.write("triage", &req)?;
+        assert_eq!(sorted["status"], "someday");
+        assert!(sorted["waiting-for"].is_null());
+        assert_eq!(sorted["inbox"], false);
+        assert_eq!(sorted["project"], project["id"]);
+        Ok(())
+    }
+
+    #[test]
+    fn inbox_type_can_be_changed_back_after_reopening() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut db = Store::open(tmp.path())?;
+        let project = db.write("create", &json!({"kind":"project","body":"Garden"}))?;
+        let blocker = db.write("create", &json!({"kind":"task","body":"Buy soil"}))?;
+        let body = format!("Seeds\n[[{}]]", field(&project, "id")?);
+        let capture = db.write("capture", &json!({"body":body}))?;
+        let draft = db.write("triage", &json!({"id":capture["id"],"expected":capture["version"],"decision":"skip","kind":"task",
+            "project":project["id"],"blocked-by":blocker["id"],"status":"maybe","scheduled-on":"2027-01-03","due-on":"2027-01-05","completed":true,"today":"2027-01-01"}))?;
+        assert_eq!(draft["kind"], "task");
+        assert_eq!(draft["inbox"], true);
+        drop(db);
+        let mut db = Store::open(tmp.path())?;
+        let restored = db.note(field(&capture, "id")?)?;
+        let memo = db.write("triage", &json!({"id":restored["id"],"expected":restored["version"],"decision":"keep","kind":"memo"}))?;
+        assert_eq!(memo["kind"], "memo");
+        assert_eq!(memo["inbox"], false);
+        assert_eq!(memo["id"], capture["id"]);
+        assert_eq!(memo["body"], capture["body"]);
+        assert_eq!(memo["links"], capture["links"]);
+        assert_eq!(memo["space"], capture["space"]);
+        for name in [
+            "project",
+            "blocked-by",
+            "waiting-for",
+            "scheduled-on",
+            "due-on",
+            "position",
+            "completed-on",
+        ] {
+            assert!(memo[name].is_null(), "{name} survived conversion to a memo");
+        }
+        assert_eq!(memo["status"], "active");
+        assert_eq!(memo["completed"], false);
+        Ok(())
+    }
+
+    #[test]
+    fn inbox_project_draft_can_change_type_but_keeps_existing_members_safe() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut db = Store::open(tmp.path())?;
+        let capture = db.write("capture", &json!({"body":"An idea"}))?;
+        let project = db.write("triage", &json!({"id":capture["id"],"expected":capture["version"],"decision":"skip","kind":"project"}))?;
+        let task = db.write("triage", &json!({"id":project["id"],"expected":project["version"],"decision":"skip","kind":"task"}))?;
+        assert_eq!(task["kind"], "task");
+        assert!(
+            db.write("convert", &json!({"id":task["id"],"kind":"memo"}))
+                .is_err()
+        );
+        let project = db.write(
+            "triage",
+            &json!({"id":task["id"],"expected":task["version"],"decision":"skip","kind":"project"}),
+        )?;
+        let child = db.write(
+            "create",
+            &json!({"kind":"task","body":"Keep me linked","project":project["id"]}),
+        )?;
+        assert!(db.write("triage", &json!({"id":project["id"],"expected":project["version"],"decision":"keep","kind":"memo"})).is_err());
+        assert_eq!(db.note(field(&child, "id")?)?["project"], project["id"]);
+        assert_eq!(db.note(field(&project, "id")?)?["kind"], "project");
+        Ok(())
+    }
+
+    #[test]
+    fn completing_a_recurring_task_in_inbox_creates_its_successor() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut db = Store::open(tmp.path())?;
+        let series = db.write("series", &json!({"body":"Water plants","start-on":"2030-01-01","unit":"month","today":"2030-01-01"}))?;
+        let query = json!({"series":series["id"]});
+        let first = db.list(&query)?["notes"][0].clone();
+        db.write("process", &json!({"id":first["id"],"inbox":true}))?;
+        let completed = db.write("triage", &json!({"id":first["id"],"expected":first["version"],"decision":"keep","completed":true,"today":"2030-01-01"}))?;
+        assert_eq!(completed["completed"], true);
+        assert_eq!(completed["inbox"], false);
+        let notes = db.list(&query)?;
+        assert_eq!(notes["notes"].as_array().unwrap().len(), 2);
+        assert_eq!(notes["notes"][1]["recurrence-on"], "2030-02-01");
+        assert_eq!(notes["notes"][1]["space"], first["space"]);
         Ok(())
     }
 

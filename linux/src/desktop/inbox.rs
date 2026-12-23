@@ -2,6 +2,331 @@
 use super::*;
 use gtk::Orientation::{Horizontal, Vertical};
 
+// Compact fields below the editor use the same draft until an action is chosen.
+fn field(label: &str, widget: &impl IsA<gtk::Widget>) -> gtk::Box {
+    let row = gtk::Box::new(Horizontal, 8);
+    row.set_valign(gtk::Align::Center);
+    row.append(&layout::label(label, "dimmed"));
+    widget
+        .as_ref()
+        .update_property(&[gtk::accessible::Property::Label(label)]);
+    row.append(widget);
+    row
+}
+
+struct Picker {
+    widget: gtk::DropDown,
+    values: Vec<Value>,
+}
+
+impl Picker {
+    fn new(options: impl Iterator<Item = (Value, String)>, current: &Value) -> Self {
+        let (mut values, mut labels): (Vec<_>, Vec<_>) = options.unzip();
+        if !current.is_null() && !values.contains(current) {
+            values.push(current.clone());
+            labels.push("Unavailable on this device".into());
+        }
+        let strings = labels.iter().map(String::as_str).collect::<Vec<_>>();
+        let widget = gtk::DropDown::from_strings(&strings);
+        widget.set_enable_search(strings.len() > 5);
+        widget.set_selected(
+            values
+                .iter()
+                .position(|value| value == current)
+                .unwrap_or(0) as u32,
+        );
+        Self { widget, values }
+    }
+
+    fn value(&self) -> Value {
+        self.values
+            .get(self.widget.selected() as usize)
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
+fn date_field(label: &str, value: &Value) -> (gtk::Box, gtk::Entry) {
+    let entry = gtk::Entry::builder()
+        .text(value.as_str().unwrap_or_default())
+        .placeholder_text("YYYY-MM-DD")
+        .build();
+    entry.set_widget_name(&format!("inbox-{}", label.to_ascii_lowercase()));
+    let button = gtk::MenuButton::builder().build();
+    button.set_widget_name(&format!("inbox-{}-picker", label.to_ascii_lowercase()));
+    let update_label = glib::clone!(
+        #[weak]
+        button,
+        move |entry: &gtk::Entry| {
+            let value = entry.text();
+            button.set_label(if value.is_empty() {
+                "None"
+            } else {
+                value.as_str()
+            });
+        }
+    );
+    update_label(&entry);
+    entry.connect_changed(update_label);
+    let calendar = gtk::Calendar::new();
+    let popup = gtk::Popover::new();
+    let content = gtk::Box::new(Vertical, 6);
+    content.append(&entry);
+    content.append(&calendar);
+    let clear = gtk::Button::with_label("Clear");
+    content.append(&clear);
+    popup.set_child(Some(&content));
+    button.set_popover(Some(&popup));
+    popup.connect_visible_notify(glib::clone!(
+        #[weak]
+        entry,
+        #[weak]
+        calendar,
+        move |popup| {
+            if popup.is_visible()
+                && let Ok(day) = glib::DateTime::from_iso8601(
+                    &format!("{}T12:00:00Z", entry.text().trim()),
+                    None,
+                )
+                .or_else(|_| glib::DateTime::now_local())
+            {
+                calendar.select_day(&day);
+            }
+        }
+    ));
+    forms::connect_calendar_selection(
+        &calendar,
+        glib::clone!(
+            #[weak]
+            entry,
+            #[weak]
+            calendar,
+            #[weak]
+            popup,
+            move || {
+                if let Ok(date) = calendar.date().format("%Y-%m-%d") {
+                    entry.set_text(&date);
+                    popup.popdown();
+                }
+            }
+        ),
+    );
+    clear.connect_clicked(glib::clone!(
+        #[weak]
+        entry,
+        #[weak]
+        popup,
+        move |_| {
+            entry.set_text("");
+            popup.popdown();
+        }
+    ));
+    entry.connect_activate(glib::clone!(
+        #[weak]
+        popup,
+        move |_| popup.popdown()
+    ));
+    (field(label, &button), entry)
+}
+
+struct WorkFields {
+    kind: Picker,
+    status: gtk::DropDown,
+    completed: gtk::CheckButton,
+    parent: Option<forms::NoteSearch>,
+    scheduled: gtk::Entry,
+    due: gtk::Entry,
+    waiting: gtk::DropDown,
+    reason: gtk::Entry,
+    blocker: forms::NoteSearch,
+}
+
+impl WorkFields {
+    fn build(ui: &Workspace, host: &gtk::Box, note: &Value) -> Self {
+        let types: &[(&str, &str)] = if note["series"].is_string() {
+            &[("task", "Task")]
+        } else {
+            &[("memo", "Memo"), ("task", "Task"), ("project", "Project")]
+        };
+        let kind = Picker::new(
+            types
+                .iter()
+                .map(|(value, label)| (json!(value), (*label).into())),
+            &note["kind"],
+        );
+        kind.widget.set_widget_name("inbox-type");
+        kind.widget.set_sensitive(types.len() > 1);
+        let top = gtk::Box::new(Horizontal, 12);
+        top.append(&field("Type", &kind.widget));
+        host.append(&top);
+        let state = gtk::Box::new(Horizontal, 12);
+        top.append(&state);
+        let content = gtk::Box::new(Vertical, 8);
+        host.append(&content);
+        let memo_index = types.iter().position(|(value, _)| *value == "memo");
+        let task_index = types.iter().position(|(value, _)| *value == "task");
+        let show_work = glib::clone!(
+            #[weak]
+            content,
+            #[weak]
+            state,
+            move |widget: &gtk::DropDown| {
+                let work = Some(widget.selected() as usize) != memo_index;
+                content.set_visible(work);
+                state.set_visible(work);
+            }
+        );
+        show_work(&kind.widget);
+        kind.widget.connect_selected_notify(show_work);
+        let status = gtk::DropDown::from_strings(&["Active", "Someday", "Maybe"]);
+        status.set_widget_name("inbox-status");
+        status.set_selected(match note["status"].as_str() {
+            Some("someday") => 1,
+            Some("maybe") => 2,
+            _ => 0,
+        });
+        state.append(&field("Status", &status));
+        let completed = gtk::CheckButton::with_label("Completed");
+        completed.set_active(note["completed"] == true);
+        state.append(&completed);
+
+        let dates = gtk::Box::new(Horizontal, 12);
+        content.append(&dates);
+        let (due_field, due) = date_field("Due", &note["due-on"]);
+        dates.append(&due_field);
+        let (scheduled_field, scheduled) = date_field("Scheduled", &note["scheduled-on"]);
+        dates.append(&scheduled_field);
+        let parent = note["series"].is_null().then(|| {
+            let id = note["id"].clone();
+            let mut request = json!({"op":"list","kind":"project"});
+            if note["project"].is_string() {
+                request["space"] = note["space"].clone();
+            }
+            let picker = forms::NoteSearch::new(
+                ui,
+                &note["project"],
+                "Top level",
+                "Search projects",
+                request,
+                move |n| n["id"] != id && n["completed"] != true && n["archived"] != true,
+            );
+            picker.button.set_widget_name("inbox-parent-search");
+            let row = field("In", &picker.widget);
+            picker.widget.set_hexpand(true);
+            row.set_hexpand(true);
+            content.append(&row);
+            let show_parent = glib::clone!(
+                #[weak]
+                row,
+                move |widget: &gtk::DropDown| row
+                    .set_visible(Some(widget.selected() as usize) == task_index)
+            );
+            show_parent(&kind.widget);
+            kind.widget.connect_selected_notify(show_parent);
+            picker
+        });
+        let wait = gtk::Box::new(Horizontal, 8);
+        content.append(&wait);
+        let waiting = gtk::DropDown::from_strings(&["Not waiting", "For something", "For a task"]);
+        waiting.set_widget_name("inbox-waiting");
+        waiting.set_selected(if note["blocked-by"].is_string() {
+            2
+        } else {
+            u32::from(note["waiting-for"].is_string())
+        });
+        wait.append(&field("Waiting", &waiting));
+        let reason = gtk::Entry::builder()
+            .placeholder_text("Who or what")
+            .text(note["waiting-for"].as_str().unwrap_or_default())
+            .hexpand(true)
+            .build();
+        reason.set_widget_name("inbox-reason");
+        wait.append(&reason);
+        let id = note["id"].clone();
+        let blocker = forms::NoteSearch::new(
+            ui,
+            &note["blocked-by"],
+            "Choose a task",
+            "Search tasks",
+            json!({"op":"list","kind":"task"}),
+            move |n| n["id"] != id && n["archived"] != true,
+        );
+        blocker.button.set_widget_name("inbox-blocker-search");
+        blocker.widget.set_hexpand(true);
+        wait.append(&blocker.widget);
+        let toggle = glib::clone!(
+            #[weak]
+            reason,
+            #[weak(rename_to=widget)]
+            blocker.widget,
+            move |waiting: &gtk::DropDown| {
+                reason.set_visible(waiting.selected() == 1);
+                widget.set_visible(waiting.selected() == 2);
+            }
+        );
+        toggle(&waiting);
+        waiting.connect_selected_notify(toggle);
+        Self {
+            kind,
+            status,
+            completed,
+            parent,
+            scheduled,
+            due,
+            waiting,
+            reason,
+            blocker,
+        }
+    }
+
+    fn changes(&self, note: &Value) -> Result<Value, String> {
+        let kind = self.kind.value();
+        if kind == "memo" {
+            return Ok(if note["kind"] == "memo" {
+                json!({})
+            } else {
+                json!({"kind":"memo"})
+            });
+        }
+        let status = ["active", "someday", "maybe"][self.status.selected() as usize];
+        let mut fields = json!({
+            "scheduled-on":forms::optional(&self.scheduled), "due-on":forms::optional(&self.due),
+            "kind":kind, "status":status,
+            "completed":self.completed.is_active(),
+        });
+        if let Some(parent) = &self.parent {
+            fields["project"] = if kind == "project" {
+                Value::Null
+            } else {
+                parent.value()
+            };
+        }
+        fields["waiting-for"] = if self.waiting.selected() == 1 {
+            let reason = forms::optional(&self.reason);
+            if reason.is_null() {
+                return Err("Enter what you’re waiting for".into());
+            }
+            reason
+        } else {
+            Value::Null
+        };
+        fields["blocked-by"] = if self.waiting.selected() == 2 {
+            let blocker = self.blocker.value();
+            if blocker.is_null() {
+                return Err("Choose a prerequisite task".into());
+            }
+            blocker
+        } else {
+            Value::Null
+        };
+        fields
+            .as_object_mut()
+            .unwrap()
+            .retain(|key, value| note[key] != *value);
+        Ok(fields)
+    }
+}
+
 pub(super) struct Session {
     queue: Vec<Value>,
     index: Cell<usize>,
@@ -9,21 +334,19 @@ pub(super) struct Session {
     skipped: Cell<usize>,
     note: RefCell<Value>,
     editor: gtk::TextView,
-    title: gtk::Entry,
-    title_view: gtk::Stack,
+    heading: gtk::Label,
     progress: gtk::Label,
-    bar: gtk::ProgressBar,
     position: gtk::Label,
     feedback: gtk::Label,
     actions: gtk::Box,
-    task: gtk::Button,
-    project: gtk::Button,
-    keep: gtk::Button,
+    work_host: gtk::Box,
+    fields: RefCell<Option<WorkFields>>,
     done: gtk::Button,
     retry: gtk::Button,
     skip: gtk::Button,
     rescue: gtk::Button,
     editor_page: gtk::ScrolledWindow,
+    scroll: gtk::ScrolledWindow,
     paused: Vec<gio::SimpleAction>,
 }
 
@@ -33,50 +356,49 @@ impl Session {
         self.rescue.set_visible(false);
         self.retry.set_visible(false);
         while let Some(original) = self.queue.get(self.index.get()) {
-            let index = self.index.get() + 1;
-            self.bar
-                .set_fraction(index as f64 / self.queue.len() as f64);
-            self.position
-                .set_label(&format!("{index} of {}", self.queue.len()));
+            let remaining = self.queue.len() - self.index.get();
+            self.progress.set_label(&if remaining == 1 {
+                "Last one".into()
+            } else {
+                format!("{} more", remaining - 1)
+            });
             match call(&ui.core, json!({"op":"get","id":original["id"]})) {
                 Ok(note) if note["inbox"] == true && note["trashed"] != true => {
-                    self.progress.set_label(&format!(
-                        "Inbox    ·    {}",
-                        space_name(&ui.status.borrow(), &note["space"]),
-                    ));
+                    self.heading.set_label("Sort the inbox");
+                    self.position
+                        .set_label(&space_name(&ui.status.borrow(), &note["space"]));
                     self.progress.set_visible(true);
                     self.actions.set_visible(true);
                     self.editor_page.set_visible(true);
-                    self.title_view.set_visible(true);
                     self.skip.set_visible(false);
-                    let memo = note["kind"] == "memo";
-                    let promote = memo || (note["kind"] == "task" && note["series"].is_null());
-                    self.task.set_visible(memo);
-                    self.project.set_visible(promote);
-                    self.keep
-                        .set_label(if memo { "Keep memo" } else { "Process" });
+                    while let Some(child) = self.work_host.first_child() {
+                        self.work_host.remove(&child);
+                    }
+                    let work = matches!(note["kind"].as_str(), Some("memo" | "task" | "project"));
+                    self.fields
+                        .replace(work.then(|| WorkFields::build(ui, &self.work_host, &note)));
+                    self.work_host.set_visible(work);
                     let buffer = self.editor.buffer();
                     buffer.begin_irreversible_action();
                     let source = note["body"].as_str().unwrap_or_default();
-                    let (title, body) = source.split_once('\n').unwrap_or((source, ""));
-                    self.title.set_text(title);
-                    self.title_view.set_visible_child_name("heading");
-                    buffer.set_text(body);
+                    buffer.set_text(source);
                     buffer.end_irreversible_action();
                     buffer.set_modified(false);
                     buffer.place_cursor(&buffer.start_iter());
                     self.editor
                         .scroll_to_iter(&mut buffer.start_iter(), 0.0, false, 0.0, 0.0);
                     self.note.replace(note);
+                    self.editor.grab_focus();
+                    self.scroll.vadjustment().set_value(0.0);
                     return;
                 }
                 Err(error) if error != "Note not found" => {
                     self.note.take();
-                    self.progress.set_label("Unable to load this item");
+                    self.heading.set_label("Unable to load this item");
                     self.progress.set_visible(true);
                     self.editor_page.set_visible(false);
-                    self.title_view.set_visible(false);
                     self.actions.set_visible(false);
+                    self.work_host.set_visible(false);
                     self.feedback.set_label(&error);
                     self.feedback.set_visible(true);
                     self.retry.set_visible(true);
@@ -88,9 +410,8 @@ impl Session {
         }
         self.note.take();
         self.position.set_label("");
-        self.bar.set_fraction(1.0);
-        self.progress.set_visible(true);
-        self.progress.set_label(if self.queue.is_empty() {
+        self.progress.set_label("");
+        self.heading.set_label(if self.queue.is_empty() {
             "Inbox is empty"
         } else {
             "Inbox pass complete"
@@ -104,25 +425,11 @@ impl Session {
             self.feedback.set_visible(true);
         }
         self.actions.set_visible(false);
+        self.work_host.set_visible(false);
         self.editor_page.set_visible(false);
-        self.title_view.set_visible(false);
         self.skip.set_visible(false);
         self.done.set_visible(true);
         self.done.grab_focus();
-    }
-
-    fn draft(&self, original: &Value) -> String {
-        let title = self.title.text();
-        let body = text(&self.editor);
-        if !body.is_empty()
-            || original["body"]
-                .as_str()
-                .is_some_and(|source| source.contains('\n'))
-        {
-            format!("{title}\n{body}")
-        } else {
-            title.into()
-        }
     }
 
     fn apply(&self, ui: &Workspace, decision: &str) -> bool {
@@ -130,18 +437,32 @@ impl Session {
         if note.is_null() {
             return true;
         }
-        let draft = self.draft(&note);
+        let draft = text(&self.editor);
         let edited = note["body"] != draft;
-        if decision == "skip" && !edited {
+        let mut request = json!({"op":"triage","id":note["id"],"expected":note["version"],
+            "decision": if matches!(decision, "skip" | "trash") { decision } else { "keep" }, "body":draft});
+        if decision != "trash" {
+            if let Some(work) = self.fields.borrow().as_ref() {
+                match work.changes(&note) {
+                    Ok(fields) => request
+                        .as_object_mut()
+                        .unwrap()
+                        .extend(fields.as_object().unwrap().clone()),
+                    Err(error) => {
+                        self.feedback.set_label(&error);
+                        self.feedback.set_visible(true);
+                        return false;
+                    }
+                }
+            }
+        }
+        if decision == "archive" {
+            request["archived"] = true.into();
+        }
+        if decision == "skip" && !edited && request.as_object().unwrap().len() == 5 {
             return true;
         }
-        let result = call(
-            &ui.core,
-            json!({
-                "op":"triage", "id":note["id"], "expected":note["version"],
-                "decision":decision, "body":draft,
-            }),
-        );
+        let result = call(&ui.core, request);
         match result {
             Ok(_) => true,
             Err(error) => {
@@ -150,6 +471,19 @@ impl Session {
                 self.rescue.set_visible(edited);
                 false
             }
+        }
+    }
+
+    fn advance(&self, ui: &Workspace, decision: &str) {
+        if self.apply(ui, decision) {
+            let count = if decision == "skip" {
+                &self.skipped
+            } else {
+                &self.processed
+            };
+            count.set(count.get() + 1);
+            self.index.set(self.index.get() + 1);
+            self.load(ui);
         }
     }
 }
@@ -183,71 +517,17 @@ pub(super) fn start(ui: &Rc<Workspace>) {
     view.set_vexpand(true);
     view.add_top_bar(&header);
 
-    let body = gtk::Box::new(Vertical, 12);
-    layout::inset(&body, 20, 21);
-    let bar = gtk::ProgressBar::new();
-    bar.add_css_class("inbox-progress");
-    bar.update_property(&[gtk::accessible::Property::Label("Inbox review progress")]);
-    body.append(&bar);
+    let body = gtk::Box::new(Vertical, 18);
+    layout::inset(&body, 12, 24);
+    body.set_vexpand(true);
     let progress = layout::label("", "secondary");
-    body.append(&progress);
-    let title = gtk::Entry::builder()
-        .css_classes(["inbox-title"])
-        .placeholder_text("Title")
-        .width_chars(8)
+    let heading = layout::label("Sort the inbox", "title-3");
+    let heading_row = gtk::CenterBox::builder()
+        .start_widget(&heading)
+        .end_widget(&progress)
         .build();
-    title.set_widget_name("inbox-title");
-    title.update_property(&[gtk::accessible::Property::Label("Note title")]);
-    let headline = layout::label("", "inbox-title");
-    headline.set_wrap(true);
-    headline.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-    headline.set_ellipsize(gtk::pango::EllipsizeMode::None);
-    let title_button = gtk::Button::builder()
-        .child(&headline)
-        .tooltip_text("Edit title")
-        .css_classes(["flat", "inbox-title-toggle"])
-        .build();
-    let title_view = gtk::Stack::new();
-    title_view.set_vhomogeneous(false);
-    title_view.add_named(&title_button, Some("heading"));
-    title_view.add_named(&title, Some("edit"));
-    title.connect_changed(glib::clone!(
-        #[weak]
-        headline,
-        move |title| {
-            let text = title.text();
-            let plain = text.trim_start_matches('#').trim();
-            headline.set_label(if plain.is_empty() { "Untitled" } else { plain });
-        }
-    ));
-    title_button.connect_clicked(glib::clone!(
-        #[weak]
-        title_view,
-        #[weak]
-        title,
-        move |_| {
-            title_view.set_visible_child_name("edit");
-            title.grab_focus_without_selecting();
-        }
-    ));
-    let title_focus = gtk::EventControllerFocus::new();
-    title_focus.connect_leave(glib::clone!(
-        #[weak]
-        title_view,
-        move |_| {
-            title_view.set_visible_child_name("heading");
-        }
-    ));
-    title.add_controller(title_focus);
-    title.connect_activate(glib::clone!(
-        #[weak]
-        title_button,
-        move |_| {
-            title_button.grab_focus();
-        }
-    ));
-    body.append(&title_view);
-    let editor = layout::editor("Inbox note body");
+    body.append(&heading_row);
+    let editor = layout::editor("Inbox note");
     editor.set_top_margin(12);
     editor.set_bottom_margin(12);
     editor.set_left_margin(13);
@@ -255,10 +535,11 @@ pub(super) fn start(ui: &Rc<Workspace>) {
     let editor_page = layout::scroll(&editor);
     editor_page.add_css_class("inbox-editor");
     editor_page.set_min_content_height(180);
-    editor_page.set_vexpand(false);
-    editor.set_vexpand(false);
+    editor_page.set_vexpand(true);
     body.append(&editor_page);
 
+    let work_host = gtk::Box::new(Vertical, 8);
+    body.append(&work_host);
     let feedback = layout::label("", "secondary");
     feedback.set_wrap(true);
     feedback.set_ellipsize(gtk::pango::EllipsizeMode::None);
@@ -269,63 +550,50 @@ pub(super) fn start(ui: &Rc<Workspace>) {
     let retry = gtk::Button::with_label("Retry");
     let skip_unavailable = gtk::Button::with_label("Skip item");
 
+    let mut commands = Vec::new();
+    let make = |label: &str, primary: bool| {
+        let button = gtk::Button::with_label(label);
+        button.add_css_class("classic-button");
+        button.add_css_class(if primary {
+            "suggested-action"
+        } else {
+            "classic-outline"
+        });
+        button
+    };
     let actions = gtk::Box::new(Horizontal, 8);
     actions.add_css_class("inbox-footer");
-    let skip = gtk::Button::with_label("Skip");
-    skip.set_valign(gtk::Align::Start);
-    skip.add_css_class("flat");
-    skip.add_css_class("classic-button");
-    actions.append(&skip);
-    let trailing = gtk::FlowBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .min_children_per_line(1)
-        .max_children_per_line(4)
-        .column_spacing(6)
-        .row_spacing(6)
-        .hexpand(true)
-        .halign(gtk::Align::End)
-        .build();
-    actions.append(&trailing);
-    let task = gtk::Button::with_label("Make task");
-    let project = gtk::Button::with_label("Make project");
-    let trash = gtk::Button::with_label("Trash");
-    trash.add_css_class("flat");
-    let keep = gtk::Button::with_label("Keep memo");
-    keep.set_tooltip_text(Some("Process and advance (Ctrl+Enter)"));
-    for (button, style) in [
-        (&task, "classic-outline"),
-        (&project, "classic-outline"),
-        (&trash, "classic-danger"),
-        (&keep, "suggested-action"),
-    ] {
-        button.add_css_class("classic-button");
-        button.add_css_class(style);
-        let item = gtk::FlowBoxChild::new();
-        item.set_focusable(false);
-        item.set_child(Some(button));
-        item.set_width_request(108);
-        trailing.append(&item);
-        button
-            .bind_property("visible", &item, "visible")
-            .sync_create()
-            .build();
+    actions.set_halign(gtk::Align::Fill);
+    let process = make("Process", true);
+    let skip = make("Skip", false);
+    let archive = make("Archive", false);
+    let trash = make("Trash", false);
+    trash.add_css_class("classic-danger");
+    let spacer = gtk::Box::new(Horizontal, 0);
+    spacer.set_hexpand(true);
+    for button in [&process, &archive, &trash] {
+        actions.append(button);
     }
-    let done = gtk::Button::with_label("Done");
-    done.add_css_class("classic-button");
-    done.add_css_class("suggested-action");
+    actions.append(&spacer);
+    actions.append(&skip);
+    commands.extend([
+        (process.clone(), "keep"),
+        (archive, "archive"),
+        (trash, "trash"),
+        (skip, "skip"),
+    ]);
+    let done = make("Close review", true);
     done.set_halign(gtk::Align::End);
     done.set_visible(false);
     let recovery = gtk::Box::new(Horizontal, 8);
     recovery.append(&retry);
     recovery.append(&skip_unavailable);
     body.append(&recovery);
-    let spacer = gtk::Box::new(Vertical, 0);
-    spacer.set_vexpand(true);
-    body.append(&spacer);
     body.append(&actions);
     body.append(&done);
-    let clamp = adw::Clamp::builder().maximum_size(768).child(&body).build();
-    view.set_content(Some(&clamp));
+    let clamp = adw::Clamp::builder().maximum_size(720).child(&body).build();
+    let scroll = layout::scroll(&clamp);
+    view.set_content(Some(&scroll));
     ui.layout.inbox.append(&view);
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -333,11 +601,16 @@ pub(super) fn start(ui: &Rc<Workspace>) {
         #[weak]
         ui,
         #[weak]
-        keep,
+        process,
         #[upgrade_or]
         glib::Propagation::Proceed,
         move |_, key, _, modifiers| {
             use gtk::gdk::{Key, ModifierType};
+            if gtk::prelude::GtkWindowExt::focus(&ui.window)
+                .is_some_and(|widget| widget.ancestor(gtk::Popover::static_type()).is_some())
+            {
+                return glib::Propagation::Proceed;
+            }
             if key == Key::Escape {
                 stop(&ui);
                 return glib::Propagation::Stop;
@@ -347,9 +620,9 @@ pub(super) fn start(ui: &Rc<Workspace>) {
                 && !modifiers.intersects(
                     ModifierType::SHIFT_MASK | ModifierType::ALT_MASK | ModifierType::SUPER_MASK,
                 )
-                && keep.is_mapped()
+                && process.is_mapped()
             {
-                keep.emit_clicked();
+                process.emit_clicked();
                 glib::Propagation::Stop
             } else {
                 glib::Propagation::Proceed
@@ -382,17 +655,15 @@ pub(super) fn start(ui: &Rc<Workspace>) {
         skipped: Cell::new(0),
         note: RefCell::default(),
         editor,
-        title,
-        title_view,
         editor_page,
+        scroll,
+        heading,
         progress,
-        bar,
         position,
         feedback,
         actions: actions.clone(),
-        task: task.clone(),
-        project: project.clone(),
-        keep: keep.clone(),
+        work_host,
+        fields: RefCell::default(),
         done: done.clone(),
         retry: retry.clone(),
         skip: skip_unavailable.clone(),
@@ -400,31 +671,14 @@ pub(super) fn start(ui: &Rc<Workspace>) {
         rescue: rescue.clone(),
     });
 
-    for (button, decision) in [
-        (task, "task"),
-        (project, "project"),
-        (trash, "trash"),
-        (skip, "skip"),
-        (keep, "keep"),
-        (skip_unavailable, "skip"),
-    ] {
+    commands.push((skip_unavailable, "skip"));
+    for (button, decision) in commands {
         button.connect_clicked(glib::clone!(
             #[weak]
             ui,
             #[weak]
             state,
-            move |_| {
-                if state.apply(&ui, decision) {
-                    let count = if decision == "skip" {
-                        &state.skipped
-                    } else {
-                        &state.processed
-                    };
-                    count.set(count.get() + 1);
-                    state.index.set(state.index.get() + 1);
-                    state.load(&ui);
-                }
-            }
+            move |_| state.advance(&ui, decision)
         ));
     }
     for button in [exit.clone(), done] {
@@ -450,7 +704,7 @@ pub(super) fn start(ui: &Rc<Workspace>) {
         state,
         move |_| {
             if ui
-                .request(json!({"op":"capture","body":state.draft(&state.note.borrow())}))
+                .request(json!({"op":"capture","body":text(&state.editor)}))
                 .is_some()
             {
                 state.skipped.set(state.skipped.get() + 1);
