@@ -86,6 +86,50 @@ class BridgeSyncTest {
         }
     }
 
+    @Test fun fetchOnlyOnOpenThenSyncFullCopies() = paired { phone ->
+        val space = phone.status().captureSpace
+        phone.attachmentMode(space, "on-demand")
+        val source = data.newFile("notes.pdf").apply { writeBytes(ByteArray(300_001) { it.toByte() }) }
+        serve {
+            val id = cli("import", source.absolutePath).getString("id")
+            phone.call("sync")
+            await { phone.list(kind = "file", inInbox = false).any { it.id == id } }
+            assertFalse(requireNotNull(phone.get(id).attachment).available)
+            assertTrue(runCatching { phone.openFile(id, localOnly = true) }.isFailure)
+            assertArrayEquals(source.readBytes(), phone.openFile(id).readBytes())
+            assertTrue(requireNotNull(phone.get(id).attachment).available)
+            source.appendText("New revision")
+            val other = cli("import", source.absolutePath).getString("id")
+            phone.attachmentMode(space, "full")
+            phone.call("sync")
+            await { phone.list(kind = "file", inInbox = false).any { it.id == other && it.attachment?.available == true } }
+            assertArrayEquals(source.readBytes(), phone.openFile(other).readBytes())
+            assertEquals(2, phone.status().spaces.single().available)
+        }
+    }
+
+    @Test fun offlineAndroidImportReplicatesToLinux() = paired { phone ->
+        val space = phone.status().captureSpace
+        phone.attachmentMode(space, "on-demand")
+        val source = data.newFile("capture.txt").apply { writeBytes(ByteArray(200_001) { (it % 7).toByte() }) }
+        val file = phone.importFile(source, "capture.txt", "text/plain")
+        assertFalse(file.inbox)
+        assertTrue(requireNotNull(file.attachment).available)
+        assertEquals(1, phone.status().spaces.single().unconfirmed)
+        serve {
+            phone.call("sync")
+            cli("sync")
+            await {
+                cli("list", "--kind", "file").getJSONArray("notes").optJSONObject(0)?.let {
+                    it.getString("id") == file.id && it.optBoolean("file-available") && !it.optBoolean("inbox")
+                } == true
+            }
+            val opened = cli("open-file", file.id).getString("path")
+            assertArrayEquals(source.readBytes(), File(opened).readBytes())
+            await { phone.status().spaces.single().unconfirmed == 0 }
+        }
+    }
+
     @Test fun spaceNamesSyncAndPairedDeviceNamesStayLocal() = paired { phone ->
         val original = phone.status()
         val space = original.captureSpace

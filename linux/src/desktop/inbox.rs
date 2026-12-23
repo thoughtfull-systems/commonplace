@@ -340,6 +340,10 @@ pub(super) struct Session {
     feedback: gtk::Label,
     actions: gtk::Box,
     work_host: gtk::Box,
+    file_row: gtk::Box,
+    file_info: gtk::Label,
+    file_open: gtk::Button,
+    file_preview: files::ImagePreview,
     fields: RefCell<Option<WorkFields>>,
     done: gtk::Button,
     retry: gtk::Button,
@@ -351,6 +355,16 @@ pub(super) struct Session {
 }
 
 impl Session {
+    pub(super) fn file_available(&self, core: &Arc<Core>, id: &str) {
+        let mut note = self.note.borrow_mut();
+        if note["id"] == id && note["kind"] == "file" {
+            note["file-available"] = true.into();
+            self.file_info.set_label(&files::summary(&note));
+            self.file_open.set_label("Open file");
+            self.file_preview.display(core, &note);
+        }
+    }
+
     fn load(&self, ui: &Workspace) {
         self.feedback.set_visible(false);
         self.rescue.set_visible(false);
@@ -378,6 +392,17 @@ impl Session {
                     self.fields
                         .replace(work.then(|| WorkFields::build(ui, &self.work_host, &note)));
                     self.work_host.set_visible(work);
+                    let file = note["kind"] == "file";
+                    self.file_row.set_visible(file);
+                    self.file_preview.display(&ui.core, &note);
+                    if file {
+                        self.file_info.set_label(&files::summary(&note));
+                        self.file_open.set_label(if note["file-available"] == true {
+                            "Open file"
+                        } else {
+                            "Download and open"
+                        });
+                    }
                     let buffer = self.editor.buffer();
                     buffer.begin_irreversible_action();
                     let source = note["body"].as_str().unwrap_or_default();
@@ -399,6 +424,8 @@ impl Session {
                     self.editor_page.set_visible(false);
                     self.actions.set_visible(false);
                     self.work_host.set_visible(false);
+                    self.file_row.set_visible(false);
+                    self.file_preview.display(&ui.core, &Value::Null);
                     self.feedback.set_label(&error);
                     self.feedback.set_visible(true);
                     self.retry.set_visible(true);
@@ -426,6 +453,8 @@ impl Session {
         }
         self.actions.set_visible(false);
         self.work_host.set_visible(false);
+        self.file_row.set_visible(false);
+        self.file_preview.display(&ui.core, &Value::Null);
         self.editor_page.set_visible(false);
         self.skip.set_visible(false);
         self.done.set_visible(true);
@@ -527,6 +556,8 @@ pub(super) fn start(ui: &Rc<Workspace>) {
         .end_widget(&progress)
         .build();
     body.append(&heading_row);
+    let file_preview = files::ImagePreview::new();
+    body.append(&file_preview.widget);
     let editor = layout::editor("Inbox note");
     editor.set_top_margin(12);
     editor.set_bottom_margin(12);
@@ -540,6 +571,15 @@ pub(super) fn start(ui: &Rc<Workspace>) {
 
     let work_host = gtk::Box::new(Vertical, 8);
     body.append(&work_host);
+    let file_row = gtk::Box::new(Horizontal, 8);
+    let file_info = layout::label("", "secondary");
+    file_info.set_hexpand(true);
+    file_info.set_wrap(true);
+    let file_open = gtk::Button::with_label("Open file");
+    file_row.append(&file_info);
+    file_row.append(&file_open);
+    file_row.set_visible(false);
+    body.append(&file_row);
     let feedback = layout::label("", "secondary");
     feedback.set_wrap(true);
     feedback.set_ellipsize(gtk::pango::EllipsizeMode::None);
@@ -663,6 +703,10 @@ pub(super) fn start(ui: &Rc<Workspace>) {
         feedback,
         actions: actions.clone(),
         work_host,
+        file_row,
+        file_info,
+        file_open: file_open.clone(),
+        file_preview,
         fields: RefCell::default(),
         done: done.clone(),
         retry: retry.clone(),
@@ -672,6 +716,20 @@ pub(super) fn start(ui: &Rc<Workspace>) {
     });
 
     commands.push((skip_unavailable, "skip"));
+    file_open.connect_clicked(glib::clone!(
+        #[weak]
+        ui,
+        #[weak]
+        state,
+        move |_| {
+            let note = state.note.borrow();
+            if note["kind"] == "file"
+                && let Some(id) = note["id"].as_str()
+            {
+                files::open(&ui, id.to_owned());
+            }
+        }
+    ));
     for (button, decision) in commands {
         button.connect_clicked(glib::clone!(
             #[weak]

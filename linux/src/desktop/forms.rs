@@ -436,6 +436,9 @@ pub(super) fn link(ui: &Rc<Workspace>) {
     if source.is_null() || source["trashed"] == true {
         return;
     }
+    if ui.layout.file_notes_toggle.is_visible() {
+        ui.layout.file_notes_toggle.set_active(true);
+    }
     let body = gtk::Box::new(Vertical, 12);
     let all = notes(ui);
     let candidates = all

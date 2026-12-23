@@ -249,6 +249,12 @@ pub(super) struct Layout {
     pub note_preview: gtk::Box,
     pub note_preview_tab: gtk::ToggleButton,
     pub note_write_tab: gtk::ToggleButton,
+    pub file_preview: files::ImagePreview,
+    pub file_notes_toggle: gtk::ToggleButton,
+    pub note_pane: gtk::Box,
+    file_pane: gtk::Box,
+    file_placeholder: gtk::Label,
+    file_download: gtk::Button,
     workspace_title: gtk::Label,
     sync_status: gtk::Button,
     metadata: gtk::Label,
@@ -261,6 +267,7 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
     menu_model.append(Some("Start Inbox review"), Some("win.inbox-review"));
     menu_model.append(Some("Quick capture"), Some("win.new"));
     menu_model.append(Some("New note…"), Some("win.create"));
+    menu_model.append(Some("Import files…"), Some("win.import-file"));
     menu_model.append(Some("Spaced review"), Some("win.spaced"));
     menu_model.append(Some("GTD review"), Some("win.review"));
     menu_model.append(Some("Journal prompts"), Some("win.prompts"));
@@ -361,7 +368,10 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
     controls.append(&title_row);
     let mode_actions: [gtk::Box; 3] = std::array::from_fn(|_| gtk::Box::new(Horizontal, 6));
     for (row, commands) in mode_actions.iter().zip([
-        &[("New memo", "win.create", "suggested-action")][..],
+        &[
+            ("New memo", "win.create", "suggested-action"),
+            ("Import", "win.import-file", "classic-outline"),
+        ][..],
         &[("New task", "win.create", "classic-outline")],
         &[
             ("New journal", "win.journal", "classic-outline"),
@@ -376,6 +386,10 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
                     .action_name(*action)
                     .css_classes(["classic-button", style])
                     .build()
+            } else if *action == "win.import-file" {
+                let button = command(name, "document-open-symbolic", action, style);
+                button.set_tooltip_text(Some("Import files into the default space"));
+                button
             } else {
                 command(name, "list-add-symbolic", action, style)
             };
@@ -523,6 +537,12 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
     let heading = label("", "classic-title");
     let panel_controls = details::Panel::new();
     toolbar.pack_start(&panel_controls.back);
+    let file_notes_toggle = gtk::ToggleButton::builder()
+        .label("Hide notes")
+        .active(true)
+        .visible(false)
+        .build();
+    toolbar.pack_end(&file_notes_toggle);
     let editor = editor("Markdown body");
     let page = gtk::Box::new(Vertical, 0);
     let doc = gtk::Box::new(Vertical, 12);
@@ -530,6 +550,40 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
     doc.append(&heading);
     let metadata = label("", "secondary");
     doc.append(&metadata);
+    let file_preview = files::ImagePreview::with_size(1920, 1920);
+    file_preview.widget.set_hexpand(true);
+    file_preview.widget.set_vexpand(true);
+    let file_pane = gtk::Box::new(Vertical, 10);
+    file_pane.add_css_class("file-viewer");
+    file_pane.set_visible(false);
+    file_pane.append(&file_preview.widget);
+    let file_empty = gtk::Box::new(Vertical, 12);
+    file_empty.set_vexpand(true);
+    file_empty.set_valign(Align::Center);
+    file_empty.set_halign(Align::Center);
+    let file_icon = gtk::Image::from_icon_name("text-x-generic-symbolic");
+    file_icon.set_pixel_size(48);
+    file_empty.append(&file_icon);
+    let file_placeholder = gtk::Label::builder()
+        .wrap(true)
+        .justify(gtk::Justification::Center)
+        .build();
+    file_empty.append(&file_placeholder);
+    let file_download = command(
+        "Download",
+        "folder-download-symbolic",
+        "win.download-file",
+        "classic-outline",
+    );
+    file_download.set_halign(Align::Center);
+    file_empty.append(&file_download);
+    file_pane.append(&file_empty);
+    file_preview
+        .widget
+        .bind_property("visible", &file_empty, "visible")
+        .invert_boolean()
+        .sync_create()
+        .build();
     let edit_tools = gtk::Box::new(Horizontal, 8);
     let preview_modes = gtk::Box::new(Horizontal, 0);
     preview_modes.add_css_class("memo-modes");
@@ -571,9 +625,35 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
         .tightening_threshold(700)
         .child(&doc)
         .build();
+    let note_pane = gtk::Box::new(Vertical, 0);
+    note_pane.append(&clamp);
+    note_pane.append(&panel_controls.related);
+    let note_split = gtk::Paned::builder()
+        .orientation(Horizontal)
+        .start_child(&file_pane)
+        .end_child(&note_pane)
+        .resize_start_child(true)
+        .resize_end_child(true)
+        .shrink_start_child(false)
+        .shrink_end_child(false)
+        .wide_handle(true)
+        .vexpand(true)
+        .position(600)
+        .build();
+    file_notes_toggle.connect_toggled(glib::clone!(
+        #[weak]
+        note_pane,
+        move |toggle| {
+            note_pane.set_visible(toggle.is_active());
+            toggle.set_label(if toggle.is_active() {
+                "Hide notes"
+            } else {
+                "Show notes"
+            });
+        }
+    ));
     page.append(&panel_controls.heading);
-    page.append(&clamp);
-    page.append(&panel_controls.related);
+    page.append(&note_split);
     let save_status = label("", "secondary");
     let recover = gtk::Button::builder()
         .label("Resolve…")
@@ -611,6 +691,7 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
     narrow.add_setter(&brand, "visible", Some(&false.to_value()));
     narrow.add_setter(&find, "visible", Some(&false.to_value()));
     narrow.add_setter(&narrow_find, "visible", Some(&true.to_value()));
+    narrow.add_setter(&note_split, "orientation", Some(&Vertical.to_value()));
     narrow.connect_apply(glib::clone!(
         #[weak]
         header,
@@ -618,9 +699,12 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
         workspace_tabs,
         #[weak]
         panel,
+        #[weak]
+        note_split,
         move |_| {
             header.set_title_widget(gtk::Widget::NONE);
             panel.add_top_bar(&workspace_tabs);
+            note_split.set_position(180);
         }
     ));
     narrow.connect_unapply(glib::clone!(
@@ -630,9 +714,12 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
         workspace_tabs,
         #[weak]
         panel,
+        #[weak]
+        note_split,
         move |_| {
             panel.remove(&workspace_tabs);
             header.set_title_widget(Some(&workspace_tabs));
+            note_split.set_position(600);
         }
     ));
     window.add_breakpoint(narrow);
@@ -674,6 +761,12 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
             note_preview,
             note_preview_tab,
             note_write_tab: write_tab,
+            file_preview,
+            file_notes_toggle,
+            note_pane,
+            file_pane,
+            file_placeholder,
+            file_download,
             workspace_title,
             sync_status,
             metadata,
@@ -875,6 +968,8 @@ impl Layout {
                     .to_owned()
             } else if dated_task || summary.is_empty() {
                 space.to_owned()
+            } else if note["kind"] == "file" {
+                format!("{space} · {summary}")
             } else {
                 summary
             };
@@ -957,6 +1052,18 @@ impl Layout {
 
     pub fn display(&self, status: &Value, note: &Value, index: Option<usize>, count: usize) {
         let view = self.view();
+        let file = note["kind"] == "file" && note["trashed"] != true;
+        self.file_pane.set_visible(file);
+        self.file_notes_toggle.set_visible(file);
+        self.note_pane
+            .set_visible(!file || self.file_notes_toggle.is_active());
+        let available = note["file-available"] == true;
+        self.file_download.set_visible(file && !available);
+        self.file_placeholder.set_label(if !available {
+            "Download this attachment to view it."
+        } else {
+            "Use Open file to view this attachment."
+        });
         self.list.select_row(
             index
                 .and_then(|index| self.list.row_at_index(index as i32))

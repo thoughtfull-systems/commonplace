@@ -263,6 +263,9 @@ pub(super) fn show(ui: &Rc<Workspace>) {
     if ui.current.borrow().is_null() {
         return;
     }
+    if ui.layout.file_notes_toggle.is_visible() {
+        ui.layout.file_notes_toggle.set_active(true);
+    }
     if ui.layout.note_preview_tab.is_active() {
         ui.layout.note_write_tab.set_active(true);
     } else {

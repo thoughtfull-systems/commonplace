@@ -40,6 +40,51 @@ impl Core {
         if op == "join" {
             return self.network.join(field(req, "ticket")?);
         }
+        if op == "import_file" {
+            let plan = self
+                .db
+                .lock()
+                .map_err(|_| "Library unavailable")?
+                .plan_import(req)?;
+            let imported = plan.transfer()?;
+            let note = self
+                .db
+                .lock()
+                .map_err(|_| "Library unavailable")?
+                .import_file(imported)?;
+            self.network.wake();
+            return Ok(note);
+        }
+        if op == "open_file" {
+            let key = field(req, "id")?;
+            let missing = self
+                .db
+                .lock()
+                .map_err(|_| "Library unavailable")?
+                .missing_file(key)?;
+            if let Some((space, hash)) = missing {
+                if req["local-only"] == true {
+                    return Err("Attachment is unavailable on this device".into());
+                }
+                self.network.fetch(&space, &hash)?;
+            }
+            let plan = self
+                .db
+                .lock()
+                .map_err(|_| "Library unavailable")?
+                .plan_open_file(key)?;
+            return plan.materialize();
+        }
+        if op == "move" {
+            let missing = self
+                .db
+                .lock()
+                .map_err(|_| "Library unavailable")?
+                .missing_move_attachments(field(req, "id")?, field(req, "space")?)?;
+            for (space, hash) in missing {
+                self.network.fetch(&space, &hash)?;
+            }
+        }
         if op == "markdown" {
             let source = field(req, "body")?;
             if source.len() > 4 * 1024 * 1024 {
@@ -88,6 +133,11 @@ impl Core {
             }
             "rename_device" => db.rename_device(field(req, "device")?, field(req, "name")?),
             "default" => db.set_default(field(req, "space")?),
+            "attachment_mode" => {
+                let result = db.set_attachment_mode(field(req, "space")?, field(req, "mode")?)?;
+                self.network.wake();
+                Ok(result)
+            }
             "list" => db.list(req),
             "get" => db.note(field(req, "id")?),
             "capture" | "edit" | "process" | "create" | "convert" | "update" | "move" | "copy"

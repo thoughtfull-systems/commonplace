@@ -4,7 +4,9 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -199,6 +201,10 @@ private fun Browser(
     var failure by remember { mutableStateOf<String?>(null) }
     var retry by remember { mutableIntStateOf(0) }
     val process = rememberAction()
+    val context = LocalContext.current
+    val importFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) process { edit(library.importUri(context, uri).id) }
+    }
     var finishing by remember { mutableStateOf<Note?>(null) }
     finishing?.let { task ->
         FinishOccurrence(task, { finishing = null }) { skip, comment ->
@@ -219,14 +225,14 @@ private fun Browser(
         try {
             failure = null
             if (search.isNotBlank()) delay(140)
-            val kind = when {
-                !tasks && view != "trash" -> "memo"
-                view == "series" -> "series"
+            val kinds = when {
+                !tasks && !trash -> listOf("memo", "file")
+                view == "series" -> listOf("series")
+                tasks && view == "all" -> listOf("task", "project")
                 else -> null
             }
             val effectiveView = if (view == "series") "all" else view
-            val result = library.list(effectiveView, scope, search, kind,
-                kinds = listOf("task", "project").takeIf { tasks && view == "all" },
+            val result = library.list(effectiveView, scope, search, kinds = kinds,
                 inInbox = false.takeIf { effectiveView == "all" })
             notes = if (view == "execute") result.sortedBy(::doGroup) else result
             blockers = library.resolve(result.mapNotNull { it.blocker })
@@ -252,6 +258,7 @@ private fun Browser(
                 WorkspaceTitle(mode)
                 if (tasks) Label(day.format(DateTimeFormatter.ofPattern("EEEE, MMMM d")))
             }
+            if (!tasks) ClassicButton("Import", enabled = !process.busy) { importFile.launch(arrayOf("*/*")) }
             ClassicButton(if (tasks) "New task" else "New memo", filled = !tasks, icon = R.drawable.ic_add) {
                 create = true
             }
@@ -276,7 +283,7 @@ private fun Browser(
         Row(Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(search, { search = it }, Modifier.weight(1f), singleLine = true,
-                placeholder = { Text(if (tasks || trash) "Find a note" else "Find a memo") },
+                placeholder = { Text(if (tasks || trash) "Find a note" else "Find memos and files") },
                 shape = RoundedCornerShape(8.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
@@ -339,6 +346,7 @@ private fun Browser(
                             style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                         val summary = note.summary(blockers[note.blocker])
                         val detail = when {
+                            note.attachment != null -> note.attachment.detail(context) + "  ·  " + note.attachment.name
                             note.kind == "memo" -> note.body.substringAfter('\n', "").lineSequence()
                                 .firstOrNull { it.isNotBlank() }?.trim().orEmpty().ifBlank { status.spaceName(note.space) }
                             doTask || summary.isBlank() -> status.spaceName(note.space)
@@ -366,6 +374,7 @@ private fun Browser(
                         }) { Text("Restore") }
                     } else {
                         if (note.kind == "memo") Label(timestamp(note.modified).substringBefore(','))
+                        if (note.attachment != null) Label("File")
                         Label("›")
                     }
                 }

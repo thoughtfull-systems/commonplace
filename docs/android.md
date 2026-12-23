@@ -44,6 +44,16 @@ Production uses `systems.thoughtfull.commonplace.next` and can run alongside Com
 - **Memos → New memo** and **Tasks → New work** create notes outside Inbox in the capture default. In a project, **Add task** creates the task in the project’s space.
 - Memos autosave Markdown. Choose **Preview** for rendered formatting, list tables, math, and Mermaid. Enter continues Markdown lists, including inside a list table. If a peer changed the note while you were typing, **Save a copy in Inbox** preserves the draft. **More → Trash** opens trashed notes.
 
+## Files and images
+
+Use **Memos → Import** to pick a file, or share one file to Commonplace from another app and tap **Save file**. Both add a copy directly alongside your memos in the device’s default space. The filename supplies the initial title unless you include a note with the share. Edit the Markdown independently of the file or explicitly queue the note in Inbox. To give a PDF a reading deadline, create a task and link to the PDF note.
+
+Open a file note to see its attachment. On wider screens the Markdown note appears beside the attachment and can be hidden. On a phone, use **Show notes** and **Show file** to switch between them. Available images fill the attachment pane. **Open** passes a read-only copy to an installed viewer. **Share** sends a copy of the file without the Markdown. To revisit files in spaced review, set the kind filter to **File**.
+
+Under **More → Spaces & sync**, choose a file policy for each space on this phone. **On demand** is the Android default. Notes sync first and you can edit their Markdown offline. Use **Download** in the attachment pane while a peer holding the file is connected to make it available offline. Opening or sharing a missing file or moving it to another space can also require a connection. **Full copy** downloads files automatically. Switching back to on demand keeps existing copies.
+
+The space shows the number of distinct files available offline. A confirmed backup requires a paired device set to **Full copy** that has reported having those files. Keep both apps open for large transfers. Android can delay background sync.
+
 ## Work from a project
 
 1. Open a task and use **Edit details** to select a project in its space. A task with no project stands alone. Open a project to check off tasks, add another step, or use **Move** next to a task to reorder it.

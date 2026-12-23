@@ -106,6 +106,16 @@ with ExitStack() as stack:
     assert phone.call("search", "cafe")["notes"][0]["id"] == note["id"]
     assert server.call("list")["notes"] == phone.call("list")["notes"]
     print("CLI edits, guard, Inbox processing and full-text search verified on synced peers.")
+    # The full-copy hub must preserve actual bytes in its independent backup.
+    attachment_path = desktop.home / "attachment-input.txt"
+    attachment_bytes = b"Offline attachment\x00with bytes"
+    attachment_path.write_bytes(attachment_bytes)
+    attachment = desktop.call("import", str(attachment_path), "--mime", "text/plain")
+    assert not attachment["inbox"]
+    desktop.call("sync")
+    wait_for(lambda: any(n["id"] == attachment["id"] and n["file-available"]
+                         for n in server.call("list", "--kind", "file")["notes"]), 40)
+    assert Path(server.call("open-file", attachment["id"])["path"]).read_bytes() == attachment_bytes
     # An unreachable peer must not hold up propagation to other paired peers.
     server.stop()
     desktop.call("sync")
@@ -118,12 +128,13 @@ with ExitStack() as stack:
     phone.process.wait(timeout=10)
     desktop.stop()
     backup = Path(stack.enter_context(TemporaryDirectory())) / "restored"
-    shutil.copytree(server.home, backup)
+    shutil.copytree(server.home, backup, ignore=shutil.ignore_patterns("opened", "instance.sock"))
     server.home = backup
     server.env["COMMONPLACE_HOME"] = str(backup)
     server.start()
     assert server.call("get", uri)["body"] == update["body"]
-    print("A filesystem backup of the stopped headless peer restored independently.")
+    assert Path(server.call("open-file", attachment["id"])["path"]).read_bytes() == attachment_bytes
+    print("A filesystem backup of the stopped headless peer restored notes and attachments independently.")
     # The hub can carry changes between devices that never overlap online.
     desktop.start()
     server.call("sync")

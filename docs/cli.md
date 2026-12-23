@@ -71,7 +71,7 @@ including upcoming dates and waits.
 ## Find and read notes
 
 `list`, `search`, `inbox`, `execute`, `plan`, `review` and `backlinks ID` accept
-optional word prefixes. Combine them with `--kind memo|task|project|series|journal|entry`,
+optional word prefixes. Combine them with `--kind memo|task|project|series|journal|entry|file`,
 `--space ID`, `--project ID`, `--series ID`, `--journal ID`, `--backlinks ID` or
 `--linked-from ID`. The last filter selects the targets of a note’s Markdown
 links. Use `--today YYYY-MM-DD` to evaluate a view as of a chosen date. Use
@@ -86,6 +86,25 @@ links. Use `--today YYYY-MM-DD` to evaluate a view as of a chosen date. Use
 - `show ID` prints the exact Markdown. `print ID` adds the project brief when
   the note is a project task. `open ID` opens it in the desktop app.
 
+## Import and open files
+
+```sh
+paper=$(commonplace import ~/Downloads/paper.pdf)
+commonplace show "$paper"
+commonplace list --kind file
+xdg-open "$(commonplace open-file "$paper")"
+```
+
+`import PATH` copies the file into the default space and creates a file note in
+the library. Supply `--name NAME`, `--mime TYPE`, or `--body TEXT` to override the
+file name, media type, or Markdown note. The file note's body is editable in
+the same way as any note.
+
+`open-file ID` prints a local path to an attachment ready to open, fetching the
+file from a paired peer when needed. `--json open-file ID` also supplies the
+file name, media type and size. Edits made in another application to the
+materialized copy do not overwrite the stored attachment.
+
 ## Spaces and groups
 
 `spaces` marks the default space with a star. Use `create-space NAME` to
@@ -94,6 +113,10 @@ create another space and `default SPACE` to change the device default.
 Use `status` to find the paired device’s full public key. Run
 `rename-device DEVICE NAME` to give it a local name, or pass an empty
 name to show its ID again.
+`attachment-mode SPACE full|on-demand` sets how attachments in this
+space replicate to this device. Full replication downloads all available
+attachments; on-demand downloads a file when you open it. Use `status`
+to see attachment counts and confirmation status for your paired devices.
 A task created with `--project ID` always starts in the project’s space.
 To assign an existing task to a project in a different space, detach it
 from any current project and move it to the destination first.

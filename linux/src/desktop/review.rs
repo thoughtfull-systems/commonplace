@@ -227,6 +227,9 @@ struct Session {
     feedback: gtk::Label,
     learning: gtk::ToggleButton,
     rescue: gtk::Button,
+    file_open: gtk::Button,
+    file_row: gtk::Box,
+    file_info: gtk::Label,
 }
 
 impl Session {
@@ -247,6 +250,10 @@ impl Session {
             .scroll_to_iter(&mut b.start_iter(), 0.0, true, 0., 0.);
         self.rescue.set_visible(false);
         self.feedback.set_label("");
+        self.file_row.set_visible(note["kind"] == "file");
+        if note["kind"] == "file" {
+            self.file_info.set_label(&files::summary(note));
+        }
     }
 
     fn save(&self, ui: &Workspace) -> bool {
@@ -316,6 +323,15 @@ pub(super) fn session(ui: &Rc<Workspace>, queue: Vec<Value>) {
     body.append(&status);
     let bar = gtk::ProgressBar::new();
     body.append(&bar);
+    let file_row = gtk::Box::new(Horizontal, 8);
+    let file_info = layout::label("", "secondary");
+    file_info.set_hexpand(true);
+    file_info.set_wrap(true);
+    let file_open = gtk::Button::with_label("Open file");
+    file_row.append(&file_info);
+    file_row.append(&file_open);
+    file_row.set_visible(false);
+    body.append(&file_row);
     let editor = layout::editor("Review and edit Markdown");
     editor.buffer().connect_changed(layout::style_title);
     let scroll = layout::scroll(&editor);
@@ -381,8 +397,24 @@ pub(super) fn session(ui: &Rc<Workspace>, queue: Vec<Value>) {
         feedback,
         learning,
         rescue,
+        file_open: file_open.clone(),
+        file_row,
+        file_info,
     });
     state.load();
+    state.file_open.connect_clicked(glib::clone!(
+        #[weak]
+        ui,
+        #[weak]
+        state,
+        move |_| {
+            if state.save(&ui)
+                && let Some(id) = state.queue[state.index.get()]["id"].as_str()
+            {
+                files::open(&ui, id.to_owned());
+            }
+        }
+    ));
     for (i, btn) in [first, skip, last].into_iter().enumerate() {
         btn.connect_clicked(glib::clone!(
             #[weak]

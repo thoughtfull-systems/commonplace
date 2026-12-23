@@ -244,6 +244,55 @@ fn space_row(ui: &Rc<Workspace>, space: &Value, default: bool) -> adw::Preferenc
     ));
     row.add_suffix(&pair);
     group.add(&row);
+    let full = space["attachment-mode"] != "on-demand";
+    let mode = forms::choices(
+        &group,
+        "Attachments on this device",
+        &["Full copy", "On demand"],
+        u32::from(!full),
+    );
+    let total = space["attachments"]["total"].as_u64().unwrap_or_default();
+    let available = space["attachments"]["available"]
+        .as_u64()
+        .unwrap_or_default();
+    let unconfirmed = space["attachments"]["unconfirmed"]
+        .as_u64()
+        .unwrap_or_default();
+    mode.set_subtitle(&format!(
+        "{available} of {total} files available · {unconfirmed} without a confirmed second copy"
+    ));
+    mode.connect_selected_notify(glib::clone!(
+        #[weak]
+        ui,
+        #[strong]
+        id,
+        move |mode| {
+            let selection = if mode.selected() == 0 {
+                "full"
+            } else {
+                "on-demand"
+            };
+            let existing = spaces(&ui.status.borrow())
+                .iter()
+                .find(|space| space["id"] == id)
+                .map(|space| space["attachment-mode"] != "on-demand")
+                .unwrap_or(true);
+            if (selection == "full") == existing {
+                return;
+            }
+            match call(
+                &ui.core,
+                json!({"op":"attachment_mode","space":id,"mode":selection}),
+            ) {
+                Ok(_) => ui.refresh(true),
+                Err(error) => {
+                    error_dialog(&ui, &error);
+                    mode.set_selected(u32::from(!existing));
+                    ui.refresh(true);
+                }
+            }
+        }
+    ));
     if let Some(peers) = space["peers"].as_array() {
         for peer in peers {
             let info = adw::ActionRow::new();
@@ -256,10 +305,19 @@ fn space_row(ui: &Rc<Workspace>, space: &Value, default: bool) -> adw::Preferenc
             } else {
                 info.set_title(&alias);
             }
-            let message = match peer["error"].as_str().filter(|s| !s.is_empty()) {
+            let mut message = match peer["error"].as_str().filter(|s| !s.is_empty()) {
                 Some(err) => format!("Last sync {} · {err}", timestamp(&peer["synced"])),
                 None => format!("Last sync {}", timestamp(&peer["synced"])),
             };
+            if peer["attachment-mode"] == "full" {
+                message.push_str(if peer["attachments-complete"] == true {
+                    " · All attachments confirmed"
+                } else {
+                    " · Attachments pending"
+                });
+            } else if peer["attachment-mode"] == "on-demand" {
+                message.push_str(" · On-demand attachments");
+            }
             info.set_subtitle(&if alias.is_empty() {
                 message
             } else {

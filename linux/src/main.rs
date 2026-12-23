@@ -179,7 +179,16 @@ fn request(value: Value) -> Result<Value> {
             }
         }
     };
-    stream.set_read_timeout(Some(Duration::from_secs(35)))?;
+    // An attachment import, fetch or move may copy a large file. This is a
+    // local Unix socket; allow those operations to finish before timing out.
+    if matches!(
+        value["op"].as_str(),
+        Some("import_file" | "open_file" | "move")
+    ) {
+        stream.set_read_timeout(None)?;
+    } else {
+        stream.set_read_timeout(Some(Duration::from_secs(35)))?;
+    }
     let mut data = serde_json::to_vec(&value)?;
     data.push(b'\n');
     stream.write_all(&data)?;

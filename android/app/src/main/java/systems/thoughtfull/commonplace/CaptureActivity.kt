@@ -3,6 +3,7 @@ package systems.thoughtfull.commonplace
 import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.service.quicksettings.Tile
@@ -21,12 +22,17 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
+import androidx.core.content.IntentCompat
 
 class CaptureActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val library = (application as Commonplace).library
+        val file = if (intent.action == Intent.ACTION_SEND) {
+            IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                ?: intent.clipData?.takeIf { it.itemCount == 1 }?.getItemAt(0)?.uri?.takeIf { it.scheme == "content" }
+        } else null
         val seed = if (intent.action == Intent.ACTION_SEND) {
             sharedText(intent.getStringExtra(Intent.EXTRA_SUBJECT), intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString())
         } else ""
@@ -34,37 +40,51 @@ class CaptureActivity : ComponentActivity() {
             Page {
                 var body by rememberSaveable { mutableStateOf(seed) }
                 var destination by remember { mutableStateOf("Device default") }
+                var filename by remember { mutableStateOf("Attachment") }
                 var confirm by rememberSaveable { mutableStateOf(false) }
                 val save = rememberAction()
                 val load = rememberAction()
                 val focus = remember { FocusRequester() }
                 val keyboard = LocalSoftwareKeyboardController.current
                 LaunchedEffect(Unit) {
-                    focus.requestFocus()
-                    keyboard?.show()
-                    load { library.status().let { destination = it.spaceName(it.captureSpace) } }
+                    if (file == null) {
+                        focus.requestFocus()
+                        keyboard?.show()
+                    }
+                    load {
+                        library.status().let { destination = it.spaceName(it.captureSpace) }
+                        if (file != null) filename = displayFilename(file)
+                    }
                 }
                 fun close() {
                     if (save.busy) return
                     if (body.isNotBlank() && body != seed) confirm = true else finish()
                 }
                 BackHandler { close() }
-                Heading("Quick capture") {
+                Heading(if (file == null) "Quick capture" else "Import file") {
                     TextButton(onClick = ::close) { Text("Cancel") }
                 }
                 ActionStatus(load)
                 ActionStatus(save)
+                if (file != null) Text(filename, Modifier.padding(horizontal = 18.dp, vertical = 8.dp), maxLines = 2)
                 OutlinedTextField(
                     body, { body = it },
                     Modifier.weight(1f).fillMaxWidth().padding(horizontal = 18.dp).focusRequester(focus),
-                    readOnly = save.busy, placeholder = { Text("What’s on your mind?") },
+                    readOnly = save.busy,
+                    placeholder = { Text(if (file == null) "What’s on your mind?" else "Optional title and Markdown") },
                 )
                 Row(Modifier.fillMaxWidth().padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Label("$destination  /  Inbox", Modifier.weight(1f))
+                    Label(if (file == null) "$destination  /  Inbox" else "$destination  /  Memos", Modifier.weight(1f))
                     Button(
-                        enabled = body.isNotBlank() && !save.busy,
-                        onClick = { save { library.capture(body); finish() } },
-                    ) { Text("Save memo") }
+                        enabled = (file != null || body.isNotBlank()) && !save.busy,
+                        onClick = {
+                            save {
+                                if (file == null) library.capture(body)
+                                else library.importUri(this@CaptureActivity, file, body, intent.type)
+                                finish()
+                            }
+                        },
+                    ) { Text(if (file == null) "Save memo" else "Save file") }
                 }
                 if (confirm) AlertDialog(
                     onDismissRequest = { confirm = false },

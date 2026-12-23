@@ -86,7 +86,7 @@ fun ColumnScope.SpacedReview(library: Library, status: Status, initialSpace: Str
         OutlinedTextField(query, { query = it; saved = null }, Modifier.fillMaxWidth(), singleLine = true,
             label = { Text("Search text") })
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Choice(kind, listOf("Any kind", "Memo", "Task", "Project", "Series", "Journal", "Entry")) {
+            Choice(kind, listOf("Any kind", "Memo", "File", "Task", "Project", "Series", "Journal", "Entry")) {
                 kind = it
                 saved = null
             }
@@ -216,6 +216,7 @@ private fun ReviewSession(library: Library, queue: List<String>, done: (String) 
                 TextButton(enabled = !action.busy && note != null, onClick = { advance("suspend") }) { Text("Suspend") }
             }
             if (feedback.isNotEmpty()) Label(feedback)
+            note?.let { FilePanel(library, it, compact = true) }
             OutlinedTextField(draft, { draft = it }, Modifier.weight(1f).fillMaxWidth(), enabled = note != null,
                 readOnly = action.busy, label = { Text(note?.kind?.caption() ?: "Unavailable") })
             if (action.error != null && note != null && draft != note?.body) {

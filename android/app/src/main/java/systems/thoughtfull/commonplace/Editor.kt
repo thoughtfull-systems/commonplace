@@ -7,12 +7,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -45,6 +47,9 @@ fun Editor(library: Library, id: String, status: Status, open: (String) -> Unit,
     var baseVersion by rememberSaveable { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf(false) }
     var previewing by rememberSaveable { mutableStateOf(false) }
+    var wideNotes by rememberSaveable { mutableStateOf(true) }
+    var phoneNotes by rememberSaveable { mutableStateOf(false) }
+    val noteScroll = rememberLazyListState()
     var dialog by rememberSaveable { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
@@ -112,11 +117,19 @@ fun Editor(library: Library, id: String, status: Status, open: (String) -> Unit,
     BackHandler { close() }
 
     val current = note
+    val fileView = current?.attachment != null && !current.trashed
+    val wide = LocalConfiguration.current.screenWidthDp >= 840
+    val notesVisible = if (wide) wideNotes else phoneNotes
     ClassicChrome {
         TextButton(onClick = ::close, enabled = !action.busy) {
-            Text(if (current?.kind == "memo") "‹  Memos" else "‹  Back")
+            Text(if (current?.kind == "memo" || current?.attachment != null) "‹  Memos" else "‹  Back")
         }
         Spacer(Modifier.weight(1f))
+        if (fileView) TextButton(onClick = {
+            if (wide) wideNotes = !wideNotes else phoneNotes = !phoneNotes
+        }) {
+            Text(if (!notesVisible) "Show notes" else if (wide) "Hide notes" else "Show file")
+        }
         if (current != null && !current.trashed) Box {
             TextButton(enabled = !action.busy, onClick = { menu = true }) { Text("Actions  ▾") }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -158,146 +171,153 @@ fun Editor(library: Library, id: String, status: Status, open: (String) -> Unit,
     if (current == null) {
         if (error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
     } else {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)) {
-            item {
-                WorkspaceTitle(current.displayTitle, Modifier.padding(top = 7.dp, bottom = 9.dp))
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Label(status.spaceName(current.space) + if (current.inbox) "  ·  Inbox" else "", Modifier.weight(1f))
-                    Label(if (dirty) "Unsaved changes" else "Saved on device")
-                }
-                if (current.trashed) {
-                    Button(enabled = !action.busy, onClick = { change("trashed" to false) }) { Text("Restore from Trash") }
-                } else if (current.work) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(current.completed, enabled = !action.busy && !current.skipped && !(current.series != null && current.completed),
-                            onCheckedChange = { if (current.series == null) change("completed" to it) else finishing = current })
-                        Text(if (current.skipped) "Skipped" else if (current.completed) "Completed" else current.status.caption(),
-                            Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                        TextButton(enabled = !action.busy, onClick = { dialog = "details" }) { Text("Edit details") }
-                    }
-                }
-                current.journal?.let { key -> Reference("Journal", related[key]) { navigate(key) } }
-                current.series?.let { key ->
-                    Reference("Series", related[key]) { navigate(key) }
-                    if (!current.completed && !current.skipped && !current.trashed) {
-                        OutlinedButton(enabled = !action.busy, onClick = { finishing = current }) { Text("Complete or skip") }
-                    }
-                }
-                val summary = current.summary(related[current.blocker])
-                if (summary.isNotBlank()) Label(summary, Modifier.padding(bottom = 6.dp))
-                current.project?.let { key ->
-                    Reference("Project", related[key]) { navigate(key) }
-                }
-                current.blocker?.let { key ->
-                    Reference("Prerequisite", related[key]) { navigate(key) }
-                }
+        Row(Modifier.fillMaxSize()) {
+            if (fileView && (wide || !notesVisible)) {
+                FilePanel(library, current, modifier = Modifier.weight(1.5f).fillMaxHeight().padding(12.dp), viewer = true)
+                if (wide && notesVisible) VerticalDivider(Modifier.fillMaxHeight())
             }
-            item {
-                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ClassicSegment(listOf("Markdown", "Preview"), if (previewing) "Preview" else "Markdown") {
-                        previewing = it == "Preview"
+            if (!fileView || notesVisible) LazyColumn(Modifier.weight(1f).fillMaxHeight(), state = noteScroll,
+                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)) {
+                item {
+                    WorkspaceTitle(current.displayTitle, Modifier.padding(top = 7.dp, bottom = 9.dp))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Label(status.spaceName(current.space) + if (current.inbox) "  ·  Inbox" else "", Modifier.weight(1f))
+                        Label(if (dirty) "Unsaved changes" else "Saved on device")
                     }
-                    Spacer(Modifier.weight(1f))
-                    if (!current.trashed) ClassicButton("Insert link") { dialog = "link" }
-                }
-                if (previewing) {
-                    MarkdownPreview(library,
-                        if (current.kind == "memo") draft.text.substringAfter('\n', "") else draft.text,
-                        Modifier.fillMaxWidth().height(345.dp).classicPanel().padding(2.dp),
-                        open = ::navigate)
-                } else OutlinedTextField(
-                    draft, { draft = continueMarkdownList(draft, it) },
-                    Modifier.fillMaxWidth().padding(top = 8.dp).onPreviewKeyEvent { event ->
-                        if (event.type != KeyEventType.KeyDown || current.trashed || event.isCtrlPressed || event.isMetaPressed)
-                            return@onPreviewKeyEvent false
-                        val command = when {
-                            event.key == Key.Tab && !event.isAltPressed -> if (event.isShiftPressed) "outdent" else "indent"
-                            event.key == Key.Enter && event.isShiftPressed && !event.isAltPressed -> "continue"
-                            event.key == Key.DirectionUp && event.isAltPressed -> "up"
-                            event.key == Key.DirectionDown && event.isAltPressed -> "down"
-                            else -> return@onPreviewKeyEvent false
+                    if (current.trashed) {
+                        Button(enabled = !action.busy, onClick = { change("trashed" to false) }) { Text("Restore from Trash") }
+                    } else if (current.work) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(current.completed, enabled = !action.busy && !current.skipped && !(current.series != null && current.completed),
+                                onCheckedChange = { if (current.series == null) change("completed" to it) else finishing = current })
+                            Text(if (current.skipped) "Skipped" else if (current.completed) "Completed" else current.status.caption(),
+                                Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                            TextButton(enabled = !action.busy, onClick = { dialog = "details" }) { Text("Edit details") }
                         }
-                        val edited = applyMarkdownListKey(draft, command) ?: return@onPreviewKeyEvent false
-                        draft = edited
-                        true
-                    },
-                    minLines = 4, maxLines = 14, readOnly = current.trashed && !dirty,
-                    placeholder = { Text("Title and Markdown") },
-                )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    TextButton(onClick = {
-                        val clipboard = context.getSystemService(ClipboardManager::class.java)
-                        clipboard?.setPrimaryClip(ClipData.newPlainText("Note link", current.uri))
-                    }) { Text("Copy link") }
-
+                    }
+                    current.journal?.let { key -> Reference("Journal", related[key]) { navigate(key) } }
+                    current.series?.let { key ->
+                        Reference("Series", related[key]) { navigate(key) }
+                        if (!current.completed && !current.skipped && !current.trashed) {
+                            OutlinedButton(enabled = !action.busy, onClick = { finishing = current }) { Text("Complete or skip") }
+                        }
+                    }
+                    val summary = current.summary(related[current.blocker])
+                    if (summary.isNotBlank()) Label(summary, Modifier.padding(bottom = 6.dp))
+                    current.project?.let { key ->
+                        Reference("Project", related[key]) { navigate(key) }
+                    }
+                    current.blocker?.let { key ->
+                        Reference("Prerequisite", related[key]) { navigate(key) }
+                    }
                 }
-            }
-            if (current.kind == "entry" && !current.trashed) item {
-                current.answerLabels().forEach { Text(it, Modifier.padding(vertical = 4.dp)) }
-                OutlinedButton(onClick = { perform { dialog = "answers" } }) { Text("Edit answers and date") }
-            }
-            if (current.kind == "journal" && !current.trashed) {
                 item {
+                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ClassicSegment(listOf("Markdown", "Preview"), if (previewing) "Preview" else "Markdown") {
+                            previewing = it == "Preview"
+                        }
+                        Spacer(Modifier.weight(1f))
+                        if (!current.trashed) ClassicButton("Insert link") { dialog = "link" }
+                    }
+                    if (previewing) {
+                        MarkdownPreview(library,
+                            if (current.kind == "memo" || current.attachment != null) draft.text.substringAfter('\n', "") else draft.text,
+                            Modifier.fillMaxWidth().height(345.dp).classicPanel().padding(2.dp),
+                            open = ::navigate)
+                    } else OutlinedTextField(
+                        draft, { draft = continueMarkdownList(draft, it) },
+                        Modifier.fillMaxWidth().padding(top = 8.dp).onPreviewKeyEvent { event ->
+                            if (event.type != KeyEventType.KeyDown || current.trashed || event.isCtrlPressed || event.isMetaPressed)
+                                return@onPreviewKeyEvent false
+                            val command = when {
+                                event.key == Key.Tab && !event.isAltPressed -> if (event.isShiftPressed) "outdent" else "indent"
+                                event.key == Key.Enter && event.isShiftPressed && !event.isAltPressed -> "continue"
+                                event.key == Key.DirectionUp && event.isAltPressed -> "up"
+                                event.key == Key.DirectionDown && event.isAltPressed -> "down"
+                                else -> return@onPreviewKeyEvent false
+                            }
+                            val edited = applyMarkdownListKey(draft, command) ?: return@onPreviewKeyEvent false
+                            draft = edited
+                            true
+                        },
+                        minLines = 4, maxLines = 14, readOnly = current.trashed && !dirty,
+                        placeholder = { Text("Title and Markdown") },
+                    )
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        TextButton(onClick = { perform { dialog = "questions" } }) { Text("Questions & prompts") }
-                        Button(enabled = !current.archived, onClick = { perform { dialog = "entry" } }) { Text("New entry") }
-                    }
-                    if (members.isNotEmpty()) JournalTrends(members)
-                    SectionTitle("Entries")
-                    if (members.isEmpty()) Label("No entries yet")
-                }
-                itemsIndexed(members, key = { _, entry -> entry.id }) { _, entry ->
-                    EntryRow(entry, null) { navigate(entry.id) }
-                }
-            }
-            if (current.kind == "series" && !current.trashed) {
-                item {
-                    val rule = current.recurrence
-                    if (rule != null) Text(rule.mode.caption() + "  ·  Every ${rule.every} ${rule.unit}(s)")
-                    TextButton(onClick = { perform { dialog = "series" } }) { Text("Edit recurrence") }
-                    Label("Future cycles  ·  " + preview.joinToString("  ·  "))
-                    SectionTitle("Occurrences")
-                }
-                itemsIndexed(members, key = { _, task -> task.id }) { _, task ->
-                    MemberRow(task, related[task.blocker], !action.busy, 0, 1, { navigate(task.id) },
-                        { finishing = task }, {})
-                }
-            }
-            if (current.kind == "project" && !current.trashed) {
-                item {
-                    HorizontalDivider()
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Tasks", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                        Label("${members.count { it.completed }} of ${members.size}")
-                        TextButton(enabled = !action.busy && !current.archived,
-                            onClick = { dialog = "add" }) { Text("Add task") }
+                        TextButton(onClick = {
+                            val clipboard = context.getSystemService(ClipboardManager::class.java)
+                            clipboard?.setPrimaryClip(ClipData.newPlainText("Note link", current.uri))
+                        }) { Text("Copy link") }
+
                     }
                 }
-                itemsIndexed(members, key = { _, task -> task.id }) { index, task ->
-                    MemberRow(task, related[task.blocker], !action.busy, index, members.size, { navigate(task.id) },
-                        { if (task.series == null) perform { library.update(task.id, "completed" to !task.completed) }
-                          else finishing = task },
-                        { perform { library.reorder(task.id, it) } })
+                if (current.kind == "entry" && !current.trashed) item {
+                    current.answerLabels().forEach { Text(it, Modifier.padding(vertical = 4.dp)) }
+                    OutlinedButton(onClick = { perform { dialog = "answers" } }) { Text("Edit answers and date") }
                 }
-            }
-            if (current.links.isNotEmpty()) item {
-                SectionTitle("Links")
-                current.links.forEach { key ->
-                    Reference(null, related[key]) { navigate(key) }
+                if (current.kind == "journal" && !current.trashed) {
+                    item {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            TextButton(onClick = { perform { dialog = "questions" } }) { Text("Questions & prompts") }
+                            Button(enabled = !current.archived, onClick = { perform { dialog = "entry" } }) { Text("New entry") }
+                        }
+                        if (members.isNotEmpty()) JournalTrends(members)
+                        SectionTitle("Entries")
+                        if (members.isEmpty()) Label("No entries yet")
+                    }
+                    itemsIndexed(members, key = { _, entry -> entry.id }) { _, entry ->
+                        EntryRow(entry, null) { navigate(entry.id) }
+                    }
                 }
-            }
-            if (backlinks.isNotEmpty()) item {
-                SectionTitle("Backlinks")
-                backlinks.forEach { target ->
-                    Reference(null, target) { navigate(target.id) }
+                if (current.kind == "series" && !current.trashed) {
+                    item {
+                        val rule = current.recurrence
+                        if (rule != null) Text(rule.mode.caption() + "  ·  Every ${rule.every} ${rule.unit}(s)")
+                        TextButton(onClick = { perform { dialog = "series" } }) { Text("Edit recurrence") }
+                        Label("Future cycles  ·  " + preview.joinToString("  ·  "))
+                        SectionTitle("Occurrences")
+                    }
+                    itemsIndexed(members, key = { _, task -> task.id }) { _, task ->
+                        MemberRow(task, related[task.blocker], !action.busy, 0, 1, { navigate(task.id) },
+                            { finishing = task }, {})
+                    }
                 }
-            }
-            if (!current.trashed && current.inbox) item {
-                Button(enabled = !action.busy, onClick = {
-                    perform { library.process(id, false); done() }
-                }, modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp)) {
-                    Text(if (current.kind == "memo") "Keep memo" else "Process")
+                if (current.kind == "project" && !current.trashed) {
+                    item {
+                        HorizontalDivider()
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Tasks", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                            Label("${members.count { it.completed }} of ${members.size}")
+                            TextButton(enabled = !action.busy && !current.archived,
+                                onClick = { dialog = "add" }) { Text("Add task") }
+                        }
+                    }
+                    itemsIndexed(members, key = { _, task -> task.id }) { index, task ->
+                        MemberRow(task, related[task.blocker], !action.busy, index, members.size, { navigate(task.id) },
+                            { if (task.series == null) perform { library.update(task.id, "completed" to !task.completed) }
+                              else finishing = task },
+                            { perform { library.reorder(task.id, it) } })
+                    }
+                }
+                if (current.links.isNotEmpty()) item {
+                    SectionTitle("Links")
+                    current.links.forEach { key ->
+                        Reference(null, related[key]) { navigate(key) }
+                    }
+                }
+                if (backlinks.isNotEmpty()) item {
+                    SectionTitle("Backlinks")
+                    backlinks.forEach { target ->
+                        Reference(null, target) { navigate(target.id) }
+                    }
+                }
+                if (!current.trashed && current.inbox) item {
+                    Button(enabled = !action.busy, onClick = {
+                        perform { library.process(id, false); done() }
+                    }, modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp)) {
+                        Text(if (current.kind == "memo") "Keep memo" else "Process")
+                    }
                 }
             }
         }

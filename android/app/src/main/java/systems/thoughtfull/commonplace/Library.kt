@@ -25,10 +25,24 @@ import org.json.JSONArray
 import org.json.JSONObject
 import systems.thoughtfull.commonplace.core.Mobile
 
-data class Peer(val device: String, val synced: Long, val error: String, val name: String? = null) {
+data class Peer(
+    val device: String, val synced: Long, val error: String, val name: String? = null,
+    val attachmentMode: String? = null, val attachmentsComplete: Boolean = false, val attachmentsSynced: Long = 0,
+) {
     val displayName get() = name ?: "Peer " + device.take(10)
 }
-data class Space(val id: String, val name: String, val peers: List<Peer>)
+data class Space(
+    val id: String, val name: String, val peers: List<Peer>,
+    val attachmentMode: String = "on-demand", val total: Int = 0, val available: Int = 0, val unconfirmed: Int = 0,
+) {
+    // A metadata exchange finishes before the separate file exchange starts.
+    fun caughtUp(started: Long) = peers.isEmpty() || (
+        (attachmentMode != "full" || available == total) &&
+            peers.all { it.synced >= started && (total == 0 ||
+                (it.attachmentsSynced >= started && (it.attachmentMode != "full" || it.attachmentsComplete))) }
+        )
+}
+data class Attachment(val blob: String, val name: String, val mime: String, val size: Long, val available: Boolean)
 data class Status(
     val captureSpace: String, val device: String, val network: String,
     val generation: Long, val spaces: List<Space>,
@@ -46,7 +60,7 @@ data class Note(
     val recurrence: Rule?, val journal: String?, val entryOn: String?,
     val questions: String, val prompts: String, val answers: String,
     val suspended: Boolean, val reviewOn: String?, val reviewDate: String?,
-    val created: Long,
+    val created: Long, val attachment: Attachment? = null,
 ) {
     val work get() = kind == "task" || kind == "project"
     val displayTitle get() = title.ifBlank { "Untitled" }
@@ -74,6 +88,10 @@ internal fun JSONObject.note() = Note(
     optJSONArray("questions")?.toString() ?: "[]", optJSONArray("prompts")?.toString() ?: "[]",
     optJSONObject("answers")?.toString() ?: "{}",
     optBoolean("suspended"), text("review-on"), text("review-date"), getLong("created"),
+    if (text("kind") == "file") Attachment(
+        getString("blob"), getString("file-name"), text("file-mime") ?: "application/octet-stream",
+        getLong("file-size"), optBoolean("file-available"),
+    ) else null,
 )
 
 // Opening the database and all bridge calls run off the Android main thread.
@@ -93,9 +111,12 @@ class Library(directory: File) : AutoCloseable {
         Status(
             getString("default"), getString("device"), getString("network"), getLong("generation"),
             objects("spaces") { space ->
+                val files = space.optJSONObject("attachments")
                 Space(space.getString("id"), space.getString("name"), space.objects("peers") {
-                    Peer(it.getString("device"), it.optLong("synced"), it.optString("error"), it.text("name"))
-                })
+                    Peer(it.getString("device"), it.optLong("synced"), it.optString("error"), it.text("name"),
+                        it.text("attachment-mode"), it.optBoolean("attachments-complete"), it.optLong("attachments-synced"))
+                }, space.text("attachment-mode") ?: "on-demand", files?.optInt("total") ?: 0,
+                    files?.optInt("available") ?: 0, files?.optInt("unconfirmed") ?: 0)
             },
         )
     }
@@ -125,6 +146,13 @@ class Library(directory: File) : AutoCloseable {
             *changes.map { (field, value) -> field to (value ?: JSONObject.NULL) }.toTypedArray()).note()
 
     suspend fun capture(body: String) = call("capture", "body" to body).note()
+    suspend fun importFile(path: File, name: String = path.name, mime: String? = null, body: String? = null) =
+        call("import_file", "path" to path.absolutePath, "name" to name, "mime" to mime, "body" to body).note()
+    suspend fun openFile(id: String, localOnly: Boolean = false) =
+        File(call("open_file", "id" to id, "local-only" to localOnly).getString("path"))
+    suspend fun attachmentMode(space: String, mode: String) {
+        call("attachment_mode", "space" to space, "mode" to mode)
+    }
     suspend fun get(id: String) = call("get", "id" to id).note()
     suspend fun resolve(ids: List<String>) = ids.distinct().mapNotNull {
         try { get(it) } catch (_: IllegalStateException) { null }
@@ -175,7 +203,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             library.call("sync")
             repeat(20) {
                 delay(1000)
-                if (library.status().spaces.all { space -> space.peers.all { it.synced >= started } }) {
+                if (library.status().spaces.all { it.caughtUp(started) }) {
                     return Result.success()
                 }
             }

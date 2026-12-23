@@ -206,6 +206,7 @@ fun ColumnScope.InboxReview(library: Library, status: Status, done: () -> Unit) 
                             true
                         } else false
                     }
+                    FilePanel(library, current)
                     OutlinedTextField(draft.orEmpty(), { draft = it },
                         Modifier.fillMaxWidth().height(260.dp).then(processKey).semantics { contentDescription = "Inbox note" },
                         enabled = !action.busy, shape = RoundedCornerShape(2.dp),

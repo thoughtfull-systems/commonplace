@@ -191,7 +191,10 @@ fn capture_edit_process() {
 
     follow_through(&ui, &work, &id);
     weekly_routine(&ui);
+    file_notes(&ui);
     ui.open(id.as_str());
+    assert!(ui.layout.note_pane.is_visible());
+    assert!(!ui.layout.file_notes_toggle.is_visible());
     ui.layout.editor.buffer().set_text("Local draft");
     call(&core, json!({"op":"edit","id":id,"body":"Another update"})).unwrap();
     ui.refresh(false);
@@ -201,6 +204,106 @@ fn capture_edit_process() {
     assert!(ui.layout.recover.is_visible());
     ui.window.destroy();
     ui.capture.window.destroy();
+}
+
+fn file_notes(ui: &Rc<Workspace>) {
+    let source = tempfile::tempdir().unwrap();
+    let path = source.path().join("notes.txt");
+    std::fs::write(&path, b"attachment contents").unwrap();
+    let imported = call(
+        &ui.core,
+        json!({"op":"import_file", "path":path.to_str().unwrap(), "mime":"text/plain"}),
+    )
+    .unwrap();
+    let key = imported["id"].as_str().unwrap();
+    assert_eq!(imported["kind"], "file");
+    assert_eq!(imported["file-available"], true);
+    assert_eq!(imported["inbox"], false);
+    ui.open(Some(key));
+    assert_eq!(ui.current.borrow()["id"], key);
+    assert!(ui.notes.borrow().iter().any(|note| note["id"] == key));
+    assert!(
+        find(&ui.layout.panel.heading, &|button: &gtk::Button| {
+            button.label().as_deref() == Some("Open file") && button.is_visible()
+        })
+        .is_some()
+    );
+    let opened = call(&ui.core, json!({"op":"open_file","id":key})).unwrap();
+    assert_eq!(
+        std::fs::read(opened["path"].as_str().unwrap()).unwrap(),
+        b"attachment contents"
+    );
+
+    call(&ui.core, json!({"op":"process","id":key,"inbox":true})).unwrap();
+    gtk::prelude::WidgetExt::activate_action(&ui.window, "win.inbox-review", None).unwrap();
+    assert!(
+        find(&ui.layout.inbox, &|button: &gtk::Button| {
+            button.label().as_deref() == Some("Open file") && button.is_visible()
+        })
+        .is_some()
+    );
+    find(&ui.layout.inbox, &|button: &gtk::Button| {
+        button.label().as_deref() == Some("Process")
+    })
+    .unwrap()
+    .emit_clicked();
+    find(&ui.layout.inbox, &|button: &gtk::Button| {
+        button.label().as_deref() == Some("Close review")
+    })
+    .unwrap()
+    .emit_clicked();
+    assert_eq!(
+        call(&ui.core, json!({"op":"get","id":key})).unwrap()["inbox"],
+        false
+    );
+    ui.open(Some(key));
+    assert!(ui.notes.borrow().iter().any(|note| note["id"] == key));
+    let png_path = source.path().join("photo.png");
+    let pixels =
+        gtk::gdk_pixbuf::Pixbuf::new(gtk::gdk_pixbuf::Colorspace::Rgb, false, 8, 4, 4).unwrap();
+    pixels.fill(0x335588ff);
+    pixels.savev(&png_path, "png", &[]).unwrap();
+    let image = call(
+        &ui.core,
+        json!({"op":"import_file","path":png_path.to_str().unwrap(),"mime":"image/png"}),
+    )
+    .unwrap();
+    assert_eq!(image["inbox"], false);
+    ui.open(image["id"].as_str());
+    let context = glib::MainContext::default();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !ui.layout.file_preview.widget.is_visible() && Instant::now() < deadline {
+        for _ in 0..100 {
+            if !context.iteration(false) {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(ui.layout.file_preview.widget.paintable().is_some());
+    assert!(ui.layout.file_preview.widget.is_visible());
+    assert!(ui.layout.file_notes_toggle.is_visible());
+    assert!(ui.layout.note_pane.is_visible());
+    ui.layout
+        .editor
+        .buffer()
+        .set_text("Photo\nMy notes about the photo");
+    ui.layout.file_notes_toggle.set_active(false);
+    assert!(!ui.layout.note_pane.is_visible());
+    assert!(ui.layout.file_preview.widget.is_visible());
+    ui.layout.file_notes_toggle.set_active(true);
+    assert!(ui.layout.note_pane.is_visible());
+    assert_eq!(text(&ui.layout.editor), "Photo\nMy notes about the photo");
+    assert!(ui.save());
+    ui.layout.file_notes_toggle.set_active(false);
+    ui.open(Some(key));
+    assert!(!ui.layout.file_preview.widget.is_visible());
+    assert!(!ui.layout.note_pane.is_visible());
+    ui.open(image["id"].as_str());
+    assert!(!ui.layout.note_pane.is_visible());
+    ui.layout.file_notes_toggle.set_active(true);
+    assert_eq!(text(&ui.layout.editor), "Photo\nMy notes about the photo");
+    ui.layout.file_notes_toggle.set_active(false);
 }
 
 // GTK initialises once on a single thread. Exercise the second workflow in

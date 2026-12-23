@@ -12,6 +12,9 @@ The following examples show request → response shapes, including optional fiel
 - `{"op":"capture","body":"abc"}` → Note (always device default space, memo in inbox)
 - `{"op":"list","inbox":true,"space":"id","query":"text"}` → `{"notes":[Note,...]}` (all 3 filters optional, omit for all. inbox false selects processed only. newest edits first)
 - `{"op":"get","id":"id"}` → Note
+- `{"op":"import_file","path":"/absolute/local/path","name":"document.pdf","mime":"application/pdf","body":"Optional Markdown"}` → File note. The path is required and the other fields are optional. Import copies the bytes into the device's default space and creates a file note directly in the library. File notes have `blob` (a BLAKE3 content hash), `file-name`, `file-mime`, `file-size` (bytes), and `file-available` (local availability). The Markdown body and file metadata sync independently of the bytes.
+- `{"op":"open_file","id":"id"}` → `{"path":"/absolute/local/copy","file-name":"document.pdf","file-mime":"application/pdf","file-size":123}`. Fetches an uncached attachment from a paired peer if necessary and creates a read-only viewing copy. Use `"local-only":true` to fail immediately if the attachment is unavailable locally. The operation can wait for networking and should run off the UI thread.
+- `{"op":"attachment_mode","space":"id","mode":"full"}` → `{"ok":true}`. Set the device-local attachment policy to `full` or `on-demand` for this space. Linux defaults to full and Android to on-demand.
 - `{"op":"edit","id":"id","body":"abc","expected":"version"}` → Note (expected optional, guards against lost edits)
 - `{"op":"process","id":"id","inbox":false}` → Note (true requeues)
 - `{"op":"triage","id":"id","expected":"version","body":"abc","decision":"keep"}` → Note. In Inbox, apply a guarded edit and a decision. Decisions are `keep`, `task`, `project`, `trash`, and `skip`. Skip retains the Inbox flag and saves edits. The body is optional. Supply `kind` to change between memo, task and project while a note remains in Inbox, subject to its existing project and prerequisite relationships. Recurring tasks stay with their series. Changing to a memo clears work fields. Supply applicable work fields (`scheduled-on`, `due-on`, `project`, `status`, `waiting-for`, `blocked-by`, `completed`) for tasks or projects. `archived` and `planning` are also accepted. Assigning a standalone, non-recurring capture or task to a project in another space moves the note to the project's space with its existing ID.
@@ -27,7 +30,7 @@ The following examples show request → response shapes, including optional fiel
 - `{"op":"unpair","space":"id","device":"public key"}` → `{"ok":true}`
 
 Note = `{"id":"id","kind":"memo","space":"id","body":"# abc","title":"abc","inbox":true,"created":0,"modified":0,"version":"hash"}`.
-A note URI is `commonplace:note/<id>`. The current note kinds are `memo`, `task`, `project`, `series`, `journal` and `entry`. See [weekly routine commands](weekly.md) for recurrence rules, prompts, typed answers, review sessions and local filters.
+A note URI is `commonplace:note/<id>`. The current note kinds are `memo`, `file`, `task`, `project`, `series`, `journal` and `entry`. See [weekly routine commands](weekly.md) for recurrence rules, prompts, typed answers, review sessions and local filters.
 
 The first line of the Markdown body supplies the title. The body is stored as
 entered, including line breaks. The core rejects blank captures and bodies

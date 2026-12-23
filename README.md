@@ -2,7 +2,7 @@
 
 A private, local-first notebook for one person across multiple devices. Quick capture always saves a Markdown memo to Inbox in this device’s default space. Keep the memo, turn it into a task or project, or leave it for the next pass. Notes, links, and work lists are available offline.
 
-The [reboot plan](REBOOT.md) covers the design and the remaining work, including files, PDF highlights and web clips. This build starts with an empty library and leaves the earlier apps alone.
+The [reboot plan](REBOOT.md) covers the design and the remaining work, including PDF highlights and web clips. This build starts with an empty library and leaves the earlier apps alone.
 
 ## Try it on Linux
 
@@ -39,6 +39,12 @@ The **Memos**, **Tasks**, and **Journals** tabs each take up the full window. Op
 - **Memos** is for writing, search and links. Switch between **Markdown** and **Preview** in the note itself (**Ctrl+P** on Linux). The preview supports lists, checkboxes, pipe tables, fenced `table` blocks, math and Mermaid.
 - **Tasks** opens in **Do** for available work. Open **Plan** to clarify projects without a next action or notes you’ve queued for planning. Use **All tasks** for browsing and **Series** for recurrence templates.
 - **Journals** opens the combined entry timeline. Narrow it by journal or date, open the journal list to see definitions, or add a journal or entry. Both clients can chart measurements or counts for a selected journal.
+
+## Import and open files
+
+Use **Import** in the Memos workspace to add a local file on Linux or Android. Each file appears directly among Memos in the device's default space with an editable Markdown note. Link to it from other notes, include it in spaced review, or explicitly queue it in Inbox. Open it from its note, using a reachable paired peer if its attachment is unavailable locally. Files are kept separately from synced note metadata. Choose full or on-demand replication in the space settings.
+
+File notes open with a dedicated attachment pane and a toggleable Markdown pane. Images can be viewed beside their notes on Linux and wider Android screens. On a phone, switch between the attachment and its note. Use **Download** for an attachment that is missing locally, or **Open file** (Linux) / **Open** (Android) to use an external viewer.
 
 ## Follow through on a capture
 

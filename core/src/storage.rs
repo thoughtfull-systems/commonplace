@@ -1,5 +1,6 @@
 //! A private directory per device. Full Loro snapshots plus immutable update
 //! segments are authoritative. The in-memory FTS index can always be discarded.
+mod attachments;
 mod groups;
 mod journal;
 mod review;
@@ -7,13 +8,14 @@ mod series;
 mod views;
 mod workflow;
 use super::{Result, field};
+pub(crate) use attachments::AttachmentMode;
 use iroh::SecretKey;
 use loro::{Container, ExportMode, LoroDoc, LoroMap, LoroValue, ValueOrContainer, VersionVector};
 use pulldown_cmark::{Event, Options, Parser};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::net::SocketAddr;
@@ -90,11 +92,19 @@ pub(crate) struct Peer {
     pub synced: i64,
     #[serde(skip)]
     pub error: String,
+    #[serde(default)]
+    pub attachment_mode: Option<AttachmentMode>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub attachment_hashes: BTreeSet<String>,
+    #[serde(default)]
+    pub attachments_synced: i64,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct SpaceConfig {
     pub name: String,
     pub peers: BTreeMap<String, Peer>,
+    #[serde(default)]
+    pub attachment_mode: AttachmentMode,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Config {
@@ -194,6 +204,10 @@ fn read_note(map: &LoroMap, space: &str, id: &str) -> Value {
         "prompts",
         "prompt",
         "review-on",
+        "blob",
+        "file-name",
+        "file-mime",
+        "file-size",
     ] {
         if let Some(ValueOrContainer::Value(value)) = map.get(key) {
             note[key] = value.into();
@@ -205,6 +219,11 @@ fn read_note(map: &LoroMap, space: &str, id: &str) -> Value {
 impl Space {
     fn open(path: PathBuf) -> Result<Self> {
         fs::create_dir_all(&path)?;
+        let blobs = path.join("blobs");
+        if !blobs.try_exists()? {
+            fs::DirBuilder::new().mode(0o700).create(&blobs)?;
+            File::open(&path)?.sync_all()?;
+        }
         let doc = LoroDoc::new();
         doc.set_record_timestamp(true);
         doc.set_change_merge_interval(0);
@@ -253,9 +272,14 @@ impl Space {
     }
     fn index_note(&self, id: &str) -> Result<()> {
         if let Some(map) = map_for(&self.doc, id) {
+            let mut text = journal::search_text(&map);
+            if let Some(name) = string(&map, "file-name") {
+                text.push('\n');
+                text.push_str(&name);
+            }
             self.index.execute(
                 "INSERT INTO search(id,body) VALUES(?1,?2)",
-                params![id, journal::search_text(&map)],
+                params![id, text],
             )?;
         }
         Ok(())
@@ -451,6 +475,7 @@ impl Store {
                     SpaceConfig {
                         name: "Personal".into(),
                         peers: BTreeMap::new(),
+                        attachment_mode: AttachmentMode::default(),
                     },
                 )]),
             };
@@ -476,6 +501,7 @@ impl Store {
             invites: BTreeMap::new(),
             _lock: lock,
         };
+        store.clean_partial_attachments()?;
         store.resume_move()?;
         Ok(store)
     }
@@ -581,6 +607,7 @@ impl Store {
                 SpaceConfig {
                     name: name.into(),
                     peers: BTreeMap::new(),
+                    attachment_mode: AttachmentMode::default(),
                 },
             );
         }
@@ -617,14 +644,9 @@ impl Store {
             .spaces
             .iter()
             .map(|(id, s)| {
-                let peers: Vec<_> = s
-                    .peers
-                    .iter()
-                    .map(|(dev, p)| {
-                        json!({"device":dev,"name":self.config.device_names.get(dev),"synced":p.synced,"error":p.error})
-                    })
-                    .collect();
-                json!({"id":id,"name":self.space_name(id),"peers":peers})
+                let (attachments, peers) = self.attachment_status(id, s);
+                json!({"id":id,"name":self.space_name(id),"peers":peers,
+                    "attachment-mode":s.attachment_mode,"attachments":attachments})
             })
             .collect();
         json!({"default":self.config.default,"device":self.key.public().to_string(),"spaces":spaces,"network":self.network,"generation":self.generation})
@@ -639,7 +661,9 @@ impl Store {
     }
     pub fn note(&self, id: &str) -> Result<Value> {
         let (space, map) = self.find(id)?;
-        Ok(read_note(&map, space, id))
+        let mut note = read_note(&map, space, id);
+        self.add_file_availability(&mut note);
+        Ok(note)
     }
     fn template(&self, req: &Value, kind: &str) -> Result<(String, String, Value)> {
         if let Some(v) = req.get("id") {

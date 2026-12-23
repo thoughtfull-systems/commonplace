@@ -219,6 +219,7 @@ impl Store {
                     }
                     _ => {}
                 }
+                self.add_file_availability(&mut n);
                 result.push(n);
             }
         }

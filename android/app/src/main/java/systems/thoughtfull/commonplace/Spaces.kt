@@ -118,6 +118,21 @@ fun Spaces(library: Library, status: Status, invitation: String?, refresh: (Stat
                             }
                         }) { Text("Invite") }
                     }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Files on this device", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                        Choice(if (space.attachmentMode == "full") "Full copy" else "On demand",
+                            listOf("On demand", "Full copy")) { selection ->
+                            val mode = if (selection == "Full copy") "full" else "on-demand"
+                            if (mode != space.attachmentMode) request { library.attachmentMode(space.id, mode) }
+                        }
+                    }
+                    Label(if (space.attachmentMode == "full") "Download every file when peers connect."
+                        else "Download missing files when you open or share them.")
+                    Label("${space.available} of ${space.total} files available offline", Modifier.padding(top = 6.dp))
+                    if (space.unconfirmed > 0) Label(if (space.unconfirmed == 1)
+                        "1 file has no confirmed backup on a full-copy peer."
+                        else "${space.unconfirmed} files have no confirmed backup on a full-copy peer.")
+                    Spacer(Modifier.height(8.dp))
                     if (space.peers.isEmpty()) Label("Only on this device")
                     space.peers.forEach { peer ->
                         HorizontalDivider()
@@ -129,6 +144,12 @@ fun Spaces(library: Library, status: Status, invitation: String?, refresh: (Stat
                             }
                             TextButton(enabled = !action.busy, onClick = { deviceToRename = peer.device }) { Text("Rename") }
                             TextButton(enabled = !action.busy, onClick = { remove = space to peer }) { Text("Unpair") }
+                        }
+                        peer.attachmentMode?.let { mode ->
+                            val policy = if (mode == "on-demand") "On demand" else "Full copy"
+                            val state = policy + if (peer.attachmentsComplete) " · All files present" else " · Partial"
+                            val time = if (peer.attachmentsSynced > 0) "  ·  " + timestamp(peer.attachmentsSynced) else ""
+                            Label(state + time, Modifier.padding(bottom = 8.dp))
                         }
                         if (peer.error.isNotBlank()) Text(peer.error, style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error)

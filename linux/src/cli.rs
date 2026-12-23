@@ -9,6 +9,9 @@ const HELP: &str = r#"Commonplace   ·   Offline notes, tasks, projects and jour
   commonplace                         Open the main window
   commonplace capture                 Open Quick Capture
   commonplace capture TEXT|-          Save a memo and print its URI (- reads stdin)
+  commonplace import PATH [--name NAME] [--mime TYPE] [--body TEXT]
+                                      Import a file into the default space and print its note URI
+  commonplace open-file ID            Download if needed and print a local file path
   commonplace inbox [QUERY]           List unprocessed notes
   commonplace list [QUERY]            List all notes
   commonplace search QUERY            Find notes by word prefix
@@ -47,7 +50,7 @@ const HELP: &str = r#"Commonplace   ·   Offline notes, tasks, projects and jour
     Use - to clear an optional field. Use -- before literal text starting with --.
 
   List filters
-    --kind memo|task|project|series|journal|entry    --space ID
+    --kind memo|task|project|series|journal|entry|file    --space ID
     --project ID    --series ID    --journal ID    --backlinks ID    --linked-from ID
     --today YYYY-MM-DD    --view all|inbox|execute|plan|review|trash
 
@@ -87,6 +90,8 @@ const HELP: &str = r#"Commonplace   ·   Offline notes, tasks, projects and jour
   commonplace rename-device DEVICE NAME
                                       Set a local name for a paired device (empty NAME clears it)
   commonplace default SPACE           Set this device's capture destination
+  commonplace attachment-mode SPACE full|on-demand
+                                      Choose attachment replication on this device
   commonplace invite [SPACE] [--qr]   Issue a private, one-use, 10-minute invitation
   commonplace join TICKET|-           Pair using an invitation from another device
   commonplace unpair SPACE DEVICE     Revoke this peer's access on this device
@@ -143,7 +148,9 @@ fn options(req: &mut Value, args: &[String], allowed: &[&str]) -> Result<Vec<Str
         req[key] = match (key, value.as_str()) {
             ("status", "active" | "someday" | "maybe") => json!(value),
             ("status", _) => return Err("Expected active, someday or maybe".into()),
-            ("kind", "memo" | "task" | "project" | "entry" | "series" | "journal") => json!(value),
+            ("kind", "memo" | "task" | "project" | "entry" | "series" | "journal" | "file") => {
+                json!(value)
+            }
             ("kind", _) => return Err("Invalid note kind. See commonplace --help.".into()),
             ("view", "all" | "inbox" | "execute" | "plan" | "review" | "trash") => json!(value),
             ("view", _) => return Err("Unknown view. See commonplace --help.".into()),
@@ -341,6 +348,20 @@ pub fn run(mut args: Vec<String>) -> Result<()> {
         uri if uri.starts_with("commonplace:note/") => json!({"op":"ui","action":uri}),
         "capture" if args.is_empty() => json!({"op":"ui","action":"capture"}),
         "capture" => json!({"op":"capture","body":input(&args)?}),
+        "import" => {
+            let mut req = json!({"op":"import_file"});
+            let paths = options(&mut req, &args, &["name", "mime", "body"])?;
+            if paths.len() != 1 {
+                return Err("Use import PATH [--name NAME] [--mime TYPE] [--body TEXT]".into());
+            }
+            let path = std::path::absolute(&paths[0])?;
+            req["path"] = json!(
+                path.to_str()
+                    .ok_or("This file path cannot be represented as text")?
+            );
+            req
+        }
+        "open-file" if args.len() == 1 => json!({"op":"open_file","id":note(&first)}),
         "list" | "inbox" | "search" | "execute" | "plan" | "review" | "backlinks" => {
             listing(&cmd, &args)?
         }
@@ -406,6 +427,11 @@ pub fn run(mut args: Vec<String>) -> Result<()> {
             json!({"op":"rename_device","device":first,"name":args[1..].join(" ")})
         }
         "default" if args.len() == 1 => json!({"op":"default","space":first}),
+        "attachment-mode"
+            if args.len() == 2 && matches!(args[1].as_str(), "full" | "on-demand") =>
+        {
+            json!({"op":"attachment_mode","space":first,"mode":args[1]})
+        }
         "invite" => {
             qr = args.iter().any(|s| s == "--qr");
             args.retain(|s| s != "--qr");
@@ -460,8 +486,9 @@ pub fn run(mut args: Vec<String>) -> Result<()> {
         return Ok(());
     }
     match op.as_str() {
-        "capture" | "edit" | "process" | "create" | "convert" | "update" | "move" | "copy"
-        | "reorder" | "skip" | "series" | "journal" | "entry" | "rate" | "suspend" => {
+        "capture" | "import_file" | "edit" | "process" | "create" | "convert" | "update"
+        | "move" | "copy" | "reorder" | "skip" | "series" | "journal" | "entry" | "rate"
+        | "suspend" => {
             print_change(&reply, false)?;
         }
         "get" if cmd == "links" => {
@@ -478,6 +505,10 @@ pub fn run(mut args: Vec<String>) -> Result<()> {
             }
             print!("{}", reply["body"].as_str().ok_or("Missing Markdown")?);
         }
+        "open_file" => println!(
+            "{}",
+            reply["path"].as_str().ok_or("Missing attachment path")?
+        ),
         "list" => print_list(&reply, detailed)?,
         "queue" => print_list(&reply, true)?,
         "preview" | "draft" | "prompts" | "history" | "filters" => weekly::print(&op, &reply)?,

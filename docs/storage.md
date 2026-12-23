@@ -10,8 +10,10 @@ A device can work completely offline. It needs a connection to pair a space or e
 | `device.json` | Local space names and IDs, capture default, peer keys, addresses, and recent sync times. |
 | `<space ID>/full.loro` | Full snapshot of a space, including historical operations. A new space can consist entirely of update files. |
 | `<space ID>/*.delta` | Incremental Loro changes, replayed in numeric order at startup. |
+| `<space ID>/blobs/<hash>` | Immutable attachment bytes, addressed by BLAKE3 hash in their space. |
 | `filters.json` | Device-local saved review filters. |
 | `library.lock`, `instance.sock` | Runtime coordination. The socket is Linux-only. |
+| `opened/` | Derived, read-only viewing copies of attachments. They can be regenerated and do not need to be backed up. |
 
 Each successful change is written to a temporary file, flushed, renamed, and flushed through its containing directory. At 64 segments, the core writes a full snapshot before removing old segments. Replaying a segment already in the snapshot is safe. The search index lives in memory. Reopening a library rebuilds it from the documents.
 
@@ -25,11 +27,19 @@ Paired devices connect through iroh using the `commonplace/memo-sync/1` protocol
 
 A headless peer can carry updates between two devices that come online at different times. Pair each device with it in the same space. Peer lists stay local. Unpairing removes access through the selected connection. Copies already on the other device remain there. To retire a device, unpair it on every directly paired peer.
 
+### Attachments
+
+Import streams a file into its space's blob directory and durably publishes the bytes using its content hash before creating the file note. The note appears directly in the library and has its own Markdown body, filename, MIME type, byte size, and content hash. Files with identical content share the same bytes within a space. Copying a file note gives the copy a new note ID and shares its attachment. Moving a file note keeps the note ID and copies the verified bytes into the destination space before recording the source removal. If a file is uncached, moving it first downloads the attachment from a reachable peer. Retry an unsuccessful move when a peer with the attachment is reachable.
+
+Attachment exchange uses a separate authenticated `commonplace/blob-sync/1` protocol. Metadata sync remains independent of file transfers and works with versions of the app that implement memo sync only. Full replication automatically retrieves missing referenced blobs from paired devices. On-demand replication keeps metadata and editable Markdown offline, downloads a file when opened, and retains downloaded files locally. Imported bytes and previously downloaded files are retained in this release. There is no automatic eviction or permanent attachment deletion. Partial transfers are written to temporary files and become visible only when size and hash checks succeed. Interrupted downloads can be retried.
+
+The policy belongs to each device and space. Linux and headless peers default to full replication. Android defaults to on-demand. `commonplace status` and Spaces show locally available versus referenced attachment counts, locally available attachments awaiting confirmation by a full peer, and each peer's last attachment inventory exchange. Counts represent unique referenced blobs, so copies of the same file note share a binary copy.
+
 ## Back up and restore a Linux peer
 
 1. Use `commonplace status` to check the last exchange with each device. Sync any outstanding changes from those devices before taking a backup if possible.
 2. For a standalone instance run `commonplace stop` and wait for `instance.sock` to disappear. For a managed service stop `commonplace.service` and confirm it is inactive. Avoid commands that would restart the instance during the copy.
-3. Copy the whole library to private backup storage, including the key, configuration, snapshots and every update segment. For an always-on machine an atomic filesystem snapshot also works. Exclude `instance.sock`. Keep earlier backups because future edits propagate to every peer.
+3. Copy the whole library to private backup storage, including the key, configuration, snapshots, update segments and each space's `blobs/` directory. For an always-on machine, use full attachment replication and check that its available count matches the referenced total before taking a backup. An atomic filesystem snapshot also works. Exclude `instance.sock` and the derived `opened/` directory. Keep earlier backups because future edits propagate to every peer.
 4. To recover the same device, leave the original instance stopped. Restore into a new directory owned by the service user with mode 0700. Set `COMMONPLACE_HOME` to the restored directory and run `commonplace serve`. From another terminal with the same setting, check `commonplace spaces`, `commonplace inbox` and a known memo using `commonplace show ID`. Stop the test instance before putting that identity back in service.
 5. To inspect an older version without receiving newer edits, keep the restored instance offline. Export the desired Markdown, stop the restored instance, then apply the text as a new edit on the active device. For a new device that only needs the latest state, start with an empty library and pair it.
 

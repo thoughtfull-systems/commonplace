@@ -12,6 +12,9 @@ pub(super) fn title(note: &Value) -> &str {
 
 pub(super) fn summary(core: &Core, note: &Value) -> String {
     let mut parts = Vec::new();
+    if note["kind"] == "file" {
+        parts.push(files::summary(note));
+    }
     if let Some(day) = note["entry-on"].as_str() {
         parts.push(day.into());
     }
@@ -196,6 +199,9 @@ pub(super) fn connect(ui: &Rc<Workspace>) {
         ("insert-link", &["<Ctrl><Shift>l"], forms::link),
         ("move", &[], forms::move_note),
         ("create", &["<Ctrl><Shift>n"], forms::create),
+        ("import-file", &[], files::import),
+        ("open-file", &[], files::open_current),
+        ("download-file", &[], files::download_current),
         ("add-task", &["<Ctrl>t"], forms::add_task),
         ("trash-note", &[], Workspace::confirm_trash),
     ] {
@@ -271,6 +277,7 @@ pub(super) struct Panel {
     menu: gtk::MenuButton,
     state: gtk::Label,
     details: gtk::Button,
+    attachment: gtk::Button,
     add: gtk::Button,
     restore: gtk::Button,
     done: gtk::CheckButton,
@@ -295,6 +302,7 @@ impl Panel {
             .tooltip_text("Toggle completion (Ctrl+Shift+Enter)")
             .build();
         let details = labeled("Details", "win.details");
+        let attachment = labeled("Open file", "win.open-file");
         details.set_tooltip_text(Some("Dates, status and waiting (Ctrl+D)"));
         let add = labeled("Add task", "win.add-task");
         add.set_tooltip_text(Some("Add a task to this project (Ctrl+T)"));
@@ -306,7 +314,7 @@ impl Panel {
             .build();
         heading.append(&done);
         heading.append(&state);
-        for button in [&add, &restore, &details] {
+        for button in [&add, &restore, &details, &attachment] {
             heading.append(button);
         }
         heading.append(&menu);
@@ -326,6 +334,7 @@ impl Panel {
             menu,
             state,
             details,
+            attachment,
             add,
             restore,
             done,
@@ -339,6 +348,7 @@ impl Panel {
         let trashed = note["trashed"] == true;
         let archived = note["archived"] == true;
         let memo = note["kind"] == "memo";
+        let file = note["kind"] == "file";
         let task = note["kind"] == "task";
         let project = note["kind"] == "project";
         let kind = if project {
@@ -350,6 +360,7 @@ impl Panel {
                 Some("journal") => "Journal",
                 Some("entry") => "Entry",
                 Some("series") => "Series",
+                Some("file") => "File",
                 _ => "Memo",
             }
         };
@@ -385,7 +396,14 @@ impl Panel {
             Some("entry") => "Answers",
             _ => "Details",
         });
-        self.details.set_visible(!memo && !trashed);
+        self.details.set_visible(!memo && !file && !trashed);
+        self.attachment.set_visible(file && !trashed);
+        self.attachment
+            .set_label(if note["file-available"] == true {
+                "Open file"
+            } else {
+                "Download and open"
+            });
         self.restore.set_visible(trashed);
         let menu = gio::Menu::new();
         if journal && !trashed {

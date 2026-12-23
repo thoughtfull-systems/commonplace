@@ -1,5 +1,6 @@
 //! Direct LAN sync. iroh authenticates both ends, an invitation grants one
 //! public key access to one space. Never hold a store lock across network I/O.
+mod attachments;
 mod callback;
 use super::{Result, Shared, now};
 use crate::storage::{Peer, Store, valid_id};
@@ -138,9 +139,11 @@ impl Store {
 }
 
 type Join = (Ticket, mpsc::SyncSender<Result<Value>>);
+type Fetch = (String, String, mpsc::SyncSender<Result<()>>);
 pub struct Network {
     wake: Arc<Notify>,
     join: channel::UnboundedSender<Join>,
+    fetch: channel::UnboundedSender<Fetch>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
 impl Network {
@@ -148,6 +151,7 @@ impl Network {
         let wake = Arc::new(Notify::new());
         let notify = wake.clone();
         let (join, rx) = channel::unbounded_channel();
+        let (fetch, fetches) = channel::unbounded_channel();
         let worker = std::thread::Builder::new()
             .name("commonplace-sync".into())
             .spawn(move || {
@@ -156,7 +160,7 @@ impl Network {
                     .enable_all()
                     .build()
                     .map_err(Into::into)
-                    .and_then(|rt| rt.block_on(run(db.clone(), notify, rx)));
+                    .and_then(|rt| rt.block_on(run(db.clone(), notify, rx, fetches)));
                 if let Err(e) = result {
                     db.lock().unwrap().network = e.to_string();
                 }
@@ -164,11 +168,19 @@ impl Network {
         Ok(Self {
             wake,
             join,
+            fetch,
             worker: Some(worker),
         })
     }
     pub fn wake(&self) {
         self.wake.notify_one();
+    }
+    pub fn fetch(&self, space: &str, hash: &str) -> Result<()> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.fetch
+            .send((space.into(), hash.into(), tx))
+            .map_err(|_| "Networking unavailable")?;
+        rx.recv_timeout(attachments::FETCH_TIMEOUT + Duration::from_secs(2))?
     }
     pub fn join(&self, text: &str) -> Result<Value> {
         let text = text
@@ -218,11 +230,16 @@ async fn run(
     db: Shared,
     wake: Arc<Notify>,
     mut rx: channel::UnboundedReceiver<Join>,
+    mut fetches: channel::UnboundedReceiver<Fetch>,
 ) -> Result<()> {
     let key = db.lock().unwrap().key.clone();
     let mut builder = Endpoint::builder(presets::Minimal)
         .secret_key(key)
-        .alpns(vec![PROTOCOL.to_vec(), callback::ALPN.to_vec()]);
+        .alpns(vec![
+            PROTOCOL.to_vec(),
+            callback::ALPN.to_vec(),
+            attachments::ALPN.to_vec(),
+        ]);
     if let Ok(port) = std::env::var("COMMONPLACE_PORT") {
         let port: u16 = port.parse()?;
         builder = builder
@@ -242,7 +259,11 @@ async fn run(
     }
     let callbacks = broadcast::Sender::new(8);
     let permits = Arc::new(tokio::sync::Semaphore::new(16));
+    let attachment_permits = Arc::new(tokio::sync::Semaphore::new(8));
+    let attachment_requests = Arc::new(attachments::Requests::default());
     let mut syncs = tokio::task::JoinSet::new();
+    let mut attachment_syncs = tokio::task::JoinSet::new();
+    let mut attachment_active = HashSet::new();
     // Drive each (space, peer) independently. One unreachable device must
     // never postpone a second edit to an online device until its timeout.
     let mut active: HashSet<(String, String)> = HashSet::new();
@@ -272,7 +293,9 @@ async fn run(
                     secret: String::new(),
                 };
                 let started = now();
-                if let Err(e) = connect(&ep, &db, &wake, target, None).await {
+                let metadata = connect(&ep, &db, &wake, target, None).await;
+                let success = metadata.is_ok();
+                if let Err(e) = metadata {
                     let mut store = db.lock().unwrap();
                     if let Some(p) = store
                         .config
@@ -284,7 +307,7 @@ async fn run(
                         p.error = e.to_string();
                     }
                 }
-                pair
+                (pair, success)
             });
         }
         tokio::select! {
@@ -300,21 +323,37 @@ async fn run(
                 tokio::spawn(async move {let _=tx.send(connect(&ep,&db,&wake,target,Some(incoming)).await);});
                 continue;
             },
+            req=fetches.recv()=> {
+                let Some((space,hash,tx))=req else {break;};
+                let (ep,db,wake)=(endpoint.clone(),db.clone(),wake.clone());
+                let requests=attachment_requests.clone();
+                tokio::spawn(async move {
+                    let result=attachments::fetch(&ep,&db,&wake,&requests,&space,&hash).await;
+                    let _=tx.send(result);
+                });
+                continue;
+            },
             incoming=endpoint.accept()=>{
                 let Some(incoming)=incoming else {break;};
                 let Ok(permit)=permits.clone().try_acquire_owned() else {continue;};
                 let callbacks = callbacks.clone();
+                let attachment_permits = attachment_permits.clone();
+                let requests = attachment_requests.clone();
                 let (ep,db,wake)=(endpoint.clone(),db.clone(),wake.clone());
                 tokio::spawn(async move {
+                    let Ok(Ok(connection))=timeout(Duration::from_secs(22),async {incoming.await}).await else {return;};
+                    if connection.alpn() == callback::ALPN {
+                        let _ = callbacks.send(connection);
+                        return;
+                    }
+                    if connection.alpn() == attachments::ALPN {
+                        let Ok(_attachment_guard)=attachment_permits.try_acquire_owned() else {return;};
+                        drop(permit);
+                        let _=attachments::respond(&connection,&db,&wake,&requests).await;
+                        return;
+                    }
                     let _guard=permit;
-                    let _=timeout(Duration::from_secs(22),async {
-                        let connection=incoming.await?;
-                        if connection.alpn() == callback::ALPN {
-                            let _ = callbacks.send(connection);
-                            return Ok(());
-                        }
-                        respond(&ep,&connection,&db,&wake).await
-                    }).await;
+                    let _=timeout(Duration::from_secs(22),respond(&ep,&connection,&db,&wake)).await;
                 });
                 continue;
             }
@@ -325,7 +364,23 @@ async fn run(
                     eprintln!("Series catch-up failed: {error}");
                 } }
             Some(done)=syncs.join_next(),if !syncs.is_empty()=>{
-                active.remove(&done?);
+                let (pair,success)=done?;
+                active.remove(&pair);
+                if success && attachment_active.insert(pair.clone()) {
+                    let (ep,db,wake)=(endpoint.clone(),db.clone(),wake.clone());
+                    let requests=attachment_requests.clone();
+                    attachment_syncs.spawn(async move {
+                        let (space,device)=&pair;
+                        // Attachment support is negotiated independently, so older peers
+                        // still exchange all metadata successfully.
+                        let _=attachments::sync(&ep,&db,&wake,&requests,space,device).await;
+                        pair
+                    });
+                }
+                continue;
+            }
+            Some(done)=attachment_syncs.join_next(),if !attachment_syncs.is_empty()=>{
+                attachment_active.remove(&done?);
                 continue;
             }
         }

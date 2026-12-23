@@ -63,6 +63,9 @@ impl Store {
         if note["project"].is_string() {
             return Err("Remove this task from its project or move the whole project".into());
         }
+        if !self.missing_move_attachments(key, destination)?.is_empty() {
+            return Err("Download the attachment before moving it to another space".into());
+        }
         // Check before writing the marker. A destination still awaiting the
         // previous move's removal must not prevent ordinary library startup.
         for member in &keys {
@@ -116,6 +119,9 @@ impl Store {
         }
         if copies.is_empty() {
             return Ok(());
+        }
+        for (_, original) in &copies {
+            self.copy_move_attachment(&plan.source, &plan.destination, original)?;
         }
         self.spaces
             .get_mut(&plan.destination)

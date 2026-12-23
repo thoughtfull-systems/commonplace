@@ -20,7 +20,7 @@ Support three explicit conversions among existing notes. A memo can become a tas
 
 **Decision 3. Inbox is a queue for any note.** I can flag a new or existing note of any kind for processing. Queuing it preserves its kind and ID. While the flag is set, the note stays out of spaced review. Processing clears the flag and ordinary review eligibility rules apply again. Skipping it for this pass keeps it in Inbox.
 
-**Decision 4. Quick capture and external imports enter Inbox automatically.** Queue each item I explicitly capture, clip, share from Android, or import as a file. An article with ten embedded images gives me one Inbox item, the article. Its images stay with the article and bypass Inbox. An image I import on its own enters Inbox.
+**Decision 4. Only quick captures enter Inbox automatically.** Queue each memo I enter through Quick Capture, including text shared into that workflow from Android. File imports, shared attachments, and web clips are saved directly to the library.
 
 Memos written directly in the editor, tasks added to projects, journal entries, generated occurrences, PDF highlights, and AI-generated notes start outside Inbox. I can still queue any of them manually.
 
@@ -186,7 +186,7 @@ Add explicit recall cards later, including front/back and cloze cards linked to 
 
 - Use **Quick Open** to jump to a note by title. In full-text search, suggest field names, highlight matching passages, and keep the results and scroll position when opening a note.
 - Copy a selection as Markdown, formatted HTML, or a fragment containing its embedded images. Support offline spelling suggestions, an editable dictionary note per space, and words ignored for one note.
-- View an image beside its editable note. Print or export notes to PDF on Linux with the same tables, images, formulas, and diagrams as the editor.
+- View an attachment beside its editable note in a split pane, with the ability to show or hide the note. On narrow phones, switch between the attachment and note. Print or export notes to PDF on Linux with the same tables, images, formulas, and diagrams as the editor.
 - Try a reading note with links and spaced review. If I often search by author or publication date, consider adding those fields in code.
 
 ### Markdown dialect

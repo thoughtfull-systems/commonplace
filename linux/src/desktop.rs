@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 mod capture;
 mod chart;
 mod details;
+mod files;
 mod forms;
 mod inbox;
 mod journal;
@@ -633,7 +634,7 @@ impl Workspace {
         }
         l.update_mode();
         let mut request = match view {
-            "memos" => json!({"op":"list","kind":"memo","inbox":false}),
+            "memos" => json!({"op":"list","kinds":["memo","file"],"inbox":false}),
             "journals" => json!({"op":"list","kind":"journal"}),
             "timeline" => json!({"op":"list","kind":"entry"}),
             "recurrences" => json!({"op":"list","kind":"series","inbox":false}),
@@ -703,6 +704,7 @@ impl Workspace {
         self.loading.set(true);
         l.panel.display(self, &selected);
         self.loading.set(false);
+        l.file_preview.display(&self.core, &selected);
         self.load(selected);
     }
 
@@ -722,7 +724,11 @@ impl Workspace {
     fn focus_editor(&self) {
         if !self.current.borrow().is_null() {
             self.layout.pages.set_visible_child_name("note");
-            self.layout.editor.grab_focus();
+            if self.layout.note_pane.is_visible() {
+                self.layout.editor.grab_focus();
+            } else {
+                self.layout.file_notes_toggle.grab_focus();
+            }
         }
     }
 
