@@ -15,6 +15,11 @@ pub(super) fn summary(core: &Core, note: &Value) -> String {
     if note["kind"] == "file" {
         parts.push(files::summary(note));
     }
+    if note["kind"] == "highlight"
+        && let Some(page) = note["pdf-page"].as_u64()
+    {
+        parts.push(format!("PDF page {page}"));
+    }
     if let Some(day) = note["entry-on"].as_str() {
         parts.push(day.into());
     }
@@ -88,9 +93,27 @@ impl Workspace {
     }
 
     pub(super) fn visit(self: &Rc<Self>, id: &str) {
-        if self.save() && self.current.borrow()["id"] != id {
-            self.remember();
-            self.open(Some(id));
+        if self.save() {
+            let current = self.current.borrow();
+            let highlight = if !id.contains('#')
+                && current["kind"] == "highlight"
+                && current["pdf-source"] == id
+            {
+                current["id"]
+                    .as_str()
+                    .map(|highlight| format!("{id}#highlight-{highlight}"))
+            } else {
+                None
+            };
+            drop(current);
+            let id = highlight.as_deref().unwrap_or(id);
+            let note_id = id.split('#').next().unwrap_or(id);
+            if self.current.borrow()["id"] != note_id {
+                self.remember();
+                self.open(Some(id));
+            } else if id.contains("#highlight-") {
+                self.open(Some(id));
+            }
         }
     }
 
@@ -201,6 +224,7 @@ pub(super) fn connect(ui: &Rc<Workspace>) {
         ("create", &["<Ctrl><Shift>n"], forms::create),
         ("import-file", &[], files::import),
         ("open-file", &[], files::open_current),
+        ("open-pdf-source", &[], pdf::open_source),
         ("download-file", &[], files::download_current),
         ("add-task", &["<Ctrl>t"], forms::add_task),
         ("trash-note", &[], Workspace::confirm_trash),
@@ -349,6 +373,7 @@ impl Panel {
         let archived = note["archived"] == true;
         let memo = note["kind"] == "memo";
         let file = note["kind"] == "file";
+        let highlight = note["kind"] == "highlight";
         let task = note["kind"] == "task";
         let project = note["kind"] == "project";
         let kind = if project {
@@ -361,6 +386,7 @@ impl Panel {
                 Some("entry") => "Entry",
                 Some("series") => "Series",
                 Some("file") => "File",
+                Some("highlight") => "Highlight",
                 _ => "Memo",
             }
         };
@@ -396,14 +422,23 @@ impl Panel {
             Some("entry") => "Answers",
             _ => "Details",
         });
-        self.details.set_visible(!memo && !file && !trashed);
-        self.attachment.set_visible(file && !trashed);
-        self.attachment
-            .set_label(if note["file-available"] == true {
-                "Open file"
-            } else {
-                "Download and open"
-            });
+        self.details
+            .set_visible(!memo && !file && !highlight && !trashed);
+        self.attachment.set_visible((file || highlight) && !trashed);
+        self.attachment.set_action_name(Some(if highlight {
+            "win.open-pdf-source"
+        } else {
+            "win.open-file"
+        }));
+        self.attachment.set_label(if highlight {
+            "View in PDF"
+        } else if pdf::is_pdf(note) && note["file-available"] == true {
+            "Open externally"
+        } else if note["file-available"] == true {
+            "Open file"
+        } else {
+            "Download and open"
+        });
         self.restore.set_visible(trashed);
         let menu = gio::Menu::new();
         if journal && !trashed {

@@ -192,6 +192,7 @@ fn capture_edit_process() {
     follow_through(&ui, &work, &id);
     weekly_routine(&ui);
     file_notes(&ui);
+    pdf::tests::viewer_highlight_roundtrip(&ui);
     ui.open(id.as_str());
     assert!(ui.layout.note_pane.is_visible());
     assert!(!ui.layout.file_notes_toggle.is_visible());

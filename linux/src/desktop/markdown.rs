@@ -107,7 +107,7 @@ impl Preview<'_> {
                     if let Some(dialog) = ui.window.visible_dialog() {
                         dialog.close();
                     }
-                    ui.visit(id.split('#').next().unwrap_or(id));
+                    ui.visit(id);
                     glib::Propagation::Stop
                 } else {
                     glib::Propagation::Proceed

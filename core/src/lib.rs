@@ -140,9 +140,18 @@ impl Core {
             }
             "list" => db.list(req),
             "get" => db.note(field(req, "id")?),
+            "pdf_highlights" => db.pdf_highlights(req),
+            "pdf_position" => {
+                let before = db.generation;
+                let result = db.pdf_position(req)?;
+                if db.generation != before {
+                    self.network.wake();
+                }
+                Ok(result)
+            }
             "capture" | "edit" | "process" | "create" | "convert" | "update" | "move" | "copy"
             | "reorder" | "series" | "skip" | "journal" | "entry" | "rate" | "suspend"
-            | "triage" => {
+            | "triage" | "pdf_highlight" => {
                 let note = db.write(op, req)?;
                 self.network.wake();
                 Ok(note)

@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -36,7 +37,10 @@ fun TextFieldValue.withLink(target: Note): TextFieldValue {
 }
 
 @Composable
-fun Editor(library: Library, id: String, status: Status, open: (String) -> Unit, done: () -> Unit) {
+fun Editor(
+    library: Library, id: String, status: Status, open: (String) -> Unit, done: () -> Unit,
+    highlight: String? = null,
+) {
     var note by remember { mutableStateOf<Note?>(null) }
     var members by remember { mutableStateOf(emptyList<Note>()) }
     var preview by remember { mutableStateOf(emptyList<String>()) }
@@ -49,16 +53,24 @@ fun Editor(library: Library, id: String, status: Status, open: (String) -> Unit,
     var previewing by rememberSaveable { mutableStateOf(false) }
     var wideNotes by rememberSaveable { mutableStateOf(true) }
     var phoneNotes by rememberSaveable { mutableStateOf(false) }
+    var pdfNotes by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    val fileState = rememberSaveableStateHolder()
     val noteScroll = rememberLazyListState()
     var dialog by rememberSaveable { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
     val action = rememberAction()
     val context = LocalContext.current
+    val wide = LocalConfiguration.current.screenWidthDp >= 840
 
     LaunchedEffect(status.generation, refresh) {
         try {
             val latest = library.get(id)
+            if (pdfNotes == null && latest.attachment?.isPdf == true && !latest.trashed) {
+                val visible = library.pdfNotesVisible(latest)
+                // A link to a mark takes precedence over the phone's last visible pane.
+                pdfNotes = visible && (highlight == null || wide)
+            }
             if (baseVersion == null || (!action.busy && draft.text == note?.body)) {
                 if (draft.text != latest.body) draft = TextFieldValue(latest.body)
                 baseVersion = latest.version
@@ -99,7 +111,7 @@ fun Editor(library: Library, id: String, status: Status, open: (String) -> Unit,
     }
     fun change(vararg fields: Pair<String, Any?>) = perform { note = library.update(id, *fields) }
     fun navigate(target: String) {
-        if (!action.busy && target != id) perform { open(target) }
+        if (!action.busy && target != id) perform { open(note?.destination(target) ?: target) }
     }
     val saveable = note != null && dirty && !action.busy && action.error == null && draft.text.isNotBlank()
     LaunchedEffect(draft.text, saveable) {
@@ -118,15 +130,16 @@ fun Editor(library: Library, id: String, status: Status, open: (String) -> Unit,
 
     val current = note
     val fileView = current?.attachment != null && !current.trashed
-    val wide = LocalConfiguration.current.screenWidthDp >= 840
-    val notesVisible = if (wide) wideNotes else phoneNotes
+    val pdf = current?.attachment?.isPdf == true
+    val notesVisible = if (pdf) pdfNotes == true else if (wide) wideNotes else phoneNotes
     ClassicChrome {
         TextButton(onClick = ::close, enabled = !action.busy) {
             Text(if (current?.kind == "memo" || current?.attachment != null) "‹  Memos" else "‹  Back")
         }
         Spacer(Modifier.weight(1f))
-        if (fileView) TextButton(onClick = {
-            if (wide) wideNotes = !wideNotes else phoneNotes = !phoneNotes
+        if (fileView) TextButton(enabled = !action.busy, onClick = {
+            if (pdf) action { pdfNotes = library.pdfNotesVisible(current, !notesVisible) }
+            else if (wide) wideNotes = !wideNotes else phoneNotes = !phoneNotes
         }) {
             Text(if (!notesVisible) "Show notes" else if (wide) "Hide notes" else "Show file")
         }
@@ -173,7 +186,10 @@ fun Editor(library: Library, id: String, status: Status, open: (String) -> Unit,
     } else {
         Row(Modifier.fillMaxSize()) {
             if (fileView && (wide || !notesVisible)) {
-                FilePanel(library, current, modifier = Modifier.weight(1.5f).fillMaxHeight().padding(12.dp), viewer = true)
+                fileState.SaveableStateProvider(current.id + "/" + current.attachment?.blob) {
+                    FilePanel(library, current, modifier = Modifier.weight(1.5f).fillMaxHeight().padding(12.dp),
+                        viewer = true, highlight = highlight, generation = status.generation, open = ::navigate)
+                }
                 if (wide && notesVisible) VerticalDivider(Modifier.fillMaxHeight())
             }
             if (!fileView || notesVisible) LazyColumn(Modifier.weight(1f).fillMaxHeight(), state = noteScroll,
@@ -194,6 +210,9 @@ fun Editor(library: Library, id: String, status: Status, open: (String) -> Unit,
                                 Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                             TextButton(enabled = !action.busy, onClick = { dialog = "details" }) { Text("Edit details") }
                         }
+                    }
+                    current.highlight?.let { pdf ->
+                        ClassicButton("View highlight on page ${pdf.page}") { navigate(pdf.target(current.id)) }
                     }
                     current.journal?.let { key -> Reference("Journal", related[key]) { navigate(key) } }
                     current.series?.let { key ->

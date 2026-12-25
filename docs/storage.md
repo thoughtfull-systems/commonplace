@@ -12,6 +12,7 @@ A device can work completely offline. It needs a connection to pair a space or e
 | `<space ID>/*.delta` | Incremental Loro changes, replayed in numeric order at startup. |
 | `<space ID>/blobs/<hash>` | Immutable attachment bytes, addressed by BLAKE3 hash in their space. |
 | `filters.json` | Device-local saved review filters. |
+| `pdf-positions.json` | Legacy local PDF reading positions, if present. They are read until a new position is saved in the note. |
 | `library.lock`, `instance.sock` | Runtime coordination. The socket is Linux-only. |
 | `opened/` | Derived, read-only viewing copies of attachments. They can be regenerated and do not need to be backed up. |
 
@@ -30,6 +31,10 @@ A headless peer can carry updates between two devices that come online at differ
 ### Attachments
 
 Import streams a file into its space's blob directory and durably publishes the bytes using its content hash before creating the file note. The note appears directly in the library and has its own Markdown body, filename, MIME type, byte size, and content hash. Files with identical content share the same bytes within a space. Copying a file note gives the copy a new note ID and shares its attachment. Moving a file note keeps the note ID and copies the verified bytes into the destination space before recording the source removal. If a file is uncached, moving it first downloads the attachment from a reachable peer. Retry an unsuccessful move when a peer with the attachment is reachable.
+
+PDF highlights are independent notes with a source note ID, attachment hash, page number, original quotation, and normalized page rectangles. These fields sync with the highlight's Markdown and review history through ordinary note synchronization. A highlight retains its anchor and quote when its body is edited or it is moved or copied. Trashing a PDF leaves its highlights available for reading and searching. Trashing a highlight hides its mark from the reader. Neither operation changes the original PDF bytes. A device can receive and review highlight text before it downloads the PDF attachment.
+
+The reader saves its page and vertical offset and its notes-pane preference as independent settings on the source note. These settings sync with the note and keep their own attachment hash. They do not change the Markdown or its modified timestamp. A copy of a PDF note starts with fresh reader settings.
 
 Attachment exchange uses a separate authenticated `commonplace/blob-sync/1` protocol. Metadata sync remains independent of file transfers and works with versions of the app that implement memo sync only. Full replication automatically retrieves missing referenced blobs from paired devices. On-demand replication keeps metadata and editable Markdown offline, downloads a file when opened, and retains downloaded files locally. Imported bytes and previously downloaded files are retained in this release. There is no automatic eviction or permanent attachment deletion. Partial transfers are written to temporary files and become visible only when size and hash checks succeed. Interrupted downloads can be retried.
 

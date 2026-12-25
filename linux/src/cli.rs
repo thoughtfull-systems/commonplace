@@ -50,7 +50,7 @@ const HELP: &str = r#"Commonplace   ·   Offline notes, tasks, projects and jour
     Use - to clear an optional field. Use -- before literal text starting with --.
 
   List filters
-    --kind memo|task|project|series|journal|entry|file    --space ID
+    --kind memo|task|project|series|journal|entry|file|highlight    --space ID
     --project ID    --series ID    --journal ID    --backlinks ID    --linked-from ID
     --today YYYY-MM-DD    --view all|inbox|execute|plan|review|trash
 
@@ -148,7 +148,10 @@ fn options(req: &mut Value, args: &[String], allowed: &[&str]) -> Result<Vec<Str
         req[key] = match (key, value.as_str()) {
             ("status", "active" | "someday" | "maybe") => json!(value),
             ("status", _) => return Err("Expected active, someday or maybe".into()),
-            ("kind", "memo" | "task" | "project" | "entry" | "series" | "journal" | "file") => {
+            (
+                "kind",
+                "memo" | "task" | "project" | "entry" | "series" | "journal" | "file" | "highlight",
+            ) => {
                 json!(value)
             }
             ("kind", _) => return Err("Invalid note kind. See commonplace --help.".into()),

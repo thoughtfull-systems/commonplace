@@ -20,6 +20,8 @@ in
     libadwaita
     mold
     pkg-config
+    poppler
+    poppler-utils
     sccache
     sqlite
   ];

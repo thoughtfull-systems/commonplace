@@ -6,16 +6,19 @@ version.workspace = true
 
 [features]
 default = ["gtk"]
-gtk = ["dep:gtk", "dep:adw", "dep:ksni"]
+gtk = ["dep:gtk", "dep:adw", "dep:ksni", "dep:poppler", "dep:async-channel", "dep:roxmltree"]
 production = []
 
 [dependencies]
 adw = { version = "0.9.2", package = "libadwaita", features = ["v1_6"], optional = true }
+async-channel = { version = "2.5.0", optional = true }
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 gtk = { version = "0.11.5", package = "gtk4", features = ["v4_16"], optional = true }
 ksni = { version = "0.3.7", optional = true }
+poppler = { version = "=0.26.0", package = "poppler-rs", optional = true }
 commonplace-core = { path = "../core" }
 qrcode = { version = "0.14.1", default-features = false }
+roxmltree = { version = "0.21", optional = true }
 serde_json = "1.0"
 tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "net", "io-util", "signal", "sync", "time"] }
 

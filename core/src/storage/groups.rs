@@ -210,6 +210,8 @@ impl Store {
                         "planning",
                         "archived",
                         "trashed",
+                        "pdf-reading-position",
+                        "pdf-notes-visible",
                     ] {
                         new.delete(name)?;
                     }
@@ -226,6 +228,18 @@ impl Store {
                         {
                             new.insert(name, new_link.as_str())?;
                         }
+                    }
+                    if string(&old, "kind").as_deref() == Some("highlight")
+                        && let Some(source) = string(&old, "pdf-source")
+                        && let Some(body) = string(&old, "body")
+                    {
+                        new.insert(
+                            "body",
+                            body.replace(
+                                &format!("{source}#highlight-{k}"),
+                                &format!("{source}#highlight-{}", ids[k]),
+                            ),
+                        )?;
                     }
                     let time = now();
                     new.insert("created", time)?;

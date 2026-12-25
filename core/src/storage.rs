@@ -3,6 +3,7 @@
 mod attachments;
 mod groups;
 mod journal;
+mod pdf;
 mod review;
 mod series;
 mod views;
@@ -208,9 +209,24 @@ fn read_note(map: &LoroMap, space: &str, id: &str) -> Value {
         "file-name",
         "file-mime",
         "file-size",
+        "pdf-source",
+        "pdf-blob",
+        "pdf-page",
+        "pdf-quote",
+        "pdf-rectangles",
     ] {
         if let Some(ValueOrContainer::Value(value)) = map.get(key) {
             note[key] = value.into();
+        }
+    }
+    if let Some(source) = note["pdf-source"]
+        .as_str()
+        .filter(|source| valid_id(source))
+    {
+        let source = json!(source);
+        let links = note["links"].as_array_mut().unwrap();
+        if !links.contains(&source) {
+            links.push(source);
         }
     }
     note
@@ -276,6 +292,10 @@ impl Space {
             if let Some(name) = string(&map, "file-name") {
                 text.push('\n');
                 text.push_str(&name);
+            }
+            if let Some(quote) = string(&map, "pdf-quote") {
+                text.push('\n');
+                text.push_str(&quote);
             }
             self.index.execute(
                 "INSERT INTO search(id,body) VALUES(?1,?2)",
@@ -708,6 +728,7 @@ impl Store {
             "series" => self.series(req)?,
             "journal" => self.journal(req)?,
             "entry" => self.entry(req)?,
+            "pdf_highlight" => self.add_pdf_highlight(req)?,
             "rate" | "suspend" => self.rate(op, req)?,
             "skip" => {
                 let mut change = req.clone();

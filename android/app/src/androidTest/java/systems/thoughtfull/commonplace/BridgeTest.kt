@@ -1,6 +1,9 @@
 package systems.thoughtfull.commonplace
 
 import android.content.Intent
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.pdf.PdfDocument
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
@@ -13,6 +16,37 @@ import systems.thoughtfull.commonplace.core.Mobile
 
 @RunWith(AndroidJUnit4::class)
 class BridgeTest {
+    @Test fun renderPdfAndSelectAnArea() = runBlocking {
+        val cache = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
+        val source = File.createTempFile("pages", ".pdf", cache)
+        try {
+            val document = PdfDocument()
+            try {
+                for (number in 1..2) {
+                    val page = document.startPage(PdfDocument.PageInfo.Builder(400, 600, number).create())
+                    if (number == 1) {
+                        page.canvas.drawText("Reading", 20f, 46f, Paint().apply { textSize = 20f })
+                    } else {
+                        page.canvas.drawRect(50f, 50f, 350f, 550f, Paint().apply { color = Color.RED })
+                    }
+                    document.finishPage(page)
+                }
+                source.outputStream().use { document.writeTo(it) }
+            } finally {
+                document.close()
+            }
+            assertEquals(2, source.pdfPageCount())
+            val image = source.renderPdf(2)
+            assertEquals(Color.RED, image.getPixel(image.width / 2, image.height / 2))
+            val area = source.pdfSelection(2, 750_000, 740_000, 120_000, 190_000)
+            assertEquals(listOf(PdfBox(120_000, 190_000, 750_000, 740_000)), area.boxes)
+            val selected = source.pdfSelection(1, 50_000, 60_000, 225_000, 70_000)
+            assertTrue(selected.boxes.isNotEmpty())
+        } finally {
+            source.delete()
+        }
+    }
+
     @Test fun uriRoundTripGrantsReadAccessToACopy() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val root = File(context.cacheDir, "test-" + java.util.UUID.randomUUID())

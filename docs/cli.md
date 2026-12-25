@@ -71,7 +71,7 @@ including upcoming dates and waits.
 ## Find and read notes
 
 `list`, `search`, `inbox`, `execute`, `plan`, `review` and `backlinks ID` accept
-optional word prefixes. Combine them with `--kind memo|task|project|series|journal|entry|file`,
+optional word prefixes. Combine them with `--kind memo|task|project|series|journal|entry|file|highlight`,
 `--space ID`, `--project ID`, `--series ID`, `--journal ID`, `--backlinks ID` or
 `--linked-from ID`. The last filter selects the targets of a note’s Markdown
 links. Use `--today YYYY-MM-DD` to evaluate a view as of a chosen date. Use
@@ -92,6 +92,8 @@ links. Use `--today YYYY-MM-DD` to evaluate a view as of a chosen date. Use
 paper=$(commonplace import ~/Downloads/paper.pdf)
 commonplace show "$paper"
 commonplace list --kind file
+commonplace open "$paper"
+commonplace list --kind highlight
 xdg-open "$(commonplace open-file "$paper")"
 ```
 
@@ -99,6 +101,11 @@ xdg-open "$(commonplace open-file "$paper")"
 the library. Supply `--name NAME`, `--mime TYPE`, or `--body TEXT` to override the
 file name, media type, or Markdown note. The file note's body is editable in
 the same way as any note.
+
+Opening a PDF note in the desktop app opens its reader. Highlights appear in
+the regular note listing and can be searched, edited, reviewed, or moved with
+the same commands as other notes. A highlight's Markdown contains a source link
+to its location in the PDF.
 
 `open-file ID` prints a local path to an attachment ready to open, fetching the
 file from a paired peer when needed. `--json open-file ID` also supplies the

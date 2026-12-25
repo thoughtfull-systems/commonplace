@@ -86,7 +86,7 @@ fun ColumnScope.SpacedReview(library: Library, status: Status, initialSpace: Str
         OutlinedTextField(query, { query = it; saved = null }, Modifier.fillMaxWidth(), singleLine = true,
             label = { Text("Search text") })
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Choice(kind, listOf("Any kind", "Memo", "File", "Task", "Project", "Series", "Journal", "Entry")) {
+            Choice(kind, listOf("Any kind", "Memo", "File", "Highlight", "Task", "Project", "Series", "Journal", "Entry")) {
                 kind = it
                 saved = null
             }

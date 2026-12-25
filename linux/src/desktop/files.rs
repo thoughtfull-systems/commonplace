@@ -30,6 +30,7 @@ impl ImagePreview {
 
     pub fn display(&self, core: &Arc<Core>, note: &Value) {
         let key = if note["kind"] == "file"
+            && !pdf::is_pdf(note)
             && note["file-available"] == true
             && note["file-mime"]
                 .as_str()

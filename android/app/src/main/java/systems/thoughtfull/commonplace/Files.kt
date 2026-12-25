@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
@@ -133,13 +134,20 @@ private suspend fun thumbnail(library: Library, id: String, limit: Int = 1024) =
 internal fun FilePanel(
     library: Library, note: Note, compact: Boolean = false,
     modifier: Modifier = Modifier, viewer: Boolean = false,
+    highlight: String? = null, generation: Long = 0, open: (String) -> Unit = {},
 ) {
     val attachment = note.attachment ?: return
     val context = LocalContext.current
     key(note.id, attachment.blob) {
         val action = rememberAction()
-        var fetched by remember { mutableStateOf(false) }
+        var fetched by rememberSaveable { mutableStateOf(false) }
         val file = attachment.copy(available = attachment.available || fetched)
+        val pdf = file.isPdf
+        LaunchedEffect(highlight) {
+            if (viewer && pdf && highlight != null && !file.available) {
+                action { library.openFile(note.id); fetched = true }
+            }
+        }
         fun launch(share: Boolean) = action {
             val local = library.openFile(note.id)
             fetched = true
@@ -151,7 +159,7 @@ internal fun FilePanel(
             }
         }
         Column(modifier.fillMaxWidth().padding(vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            val image = !compact && file.available && file.mime.startsWith("image/")
+            val image = !compact && file.available && !pdf && file.mime.startsWith("image/")
             val bitmap = if (image) {
                 val decoded by produceState<ImageBitmap?>(null, file.blob, viewer) {
                     value = try {
@@ -169,17 +177,21 @@ internal fun FilePanel(
             if (viewer) {
                 Text(file.name, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.titleMedium)
-                Label(file.detail(context))
-                Box(Modifier.weight(1f).fillMaxWidth().classicPanel().padding(8.dp),
+                if (pdf && file.available) {
+                    PdfReader(library, note, generation, highlight, open, Modifier.weight(1f).fillMaxWidth())
+                } else {
+                    Label(file.detail(context))
+                    Box(Modifier.weight(1f).fillMaxWidth().classicPanel().padding(8.dp),
                     contentAlignment = Alignment.Center) {
-                    if (bitmap != null) Image(bitmap, file.name, Modifier.fillMaxSize())
-                    else Label(if (file.available) "Use Open to view this attachment." else "Download this attachment to view it.")
+                        if (bitmap != null) Image(bitmap, file.name, Modifier.fillMaxSize())
+                        else Label(if (file.available) "Use Open to view this attachment." else "Download this attachment to view it.")
+                    }
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (!file.available) ClassicButton("Download", enabled = !action.busy) {
                         action { library.openFile(note.id); fetched = true }
                     }
-                    ClassicButton("Open", enabled = !action.busy) { launch(false) }
+                    ClassicButton(if (pdf) "Open externally" else "Open", enabled = !action.busy) { launch(false) }
                     ClassicButton("Share", enabled = !action.busy) { launch(true) }
                 }
             } else {

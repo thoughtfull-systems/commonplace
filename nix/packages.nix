@@ -24,6 +24,7 @@ let
     buildInputs = lib.optionals desktop [
       pkgs.gtk4
       pkgs.libadwaita
+      pkgs.poppler
     ];
     nativeBuildInputs = [
       pkgs.mold
@@ -73,6 +74,9 @@ let
           + lib.optionalString (!desktop) " --no-default-features"
           + lib.optionalString production " --features production";
         doCheck = false;
+        preFixup = lib.optionalString desktop ''
+          gappsWrapperArgs+=(--prefix PATH : ${lib.makeBinPath [ pkgs.poppler-utils ]})
+        '';
         postInstall =
           lib.optionalString (!production) ''
             mv "$out/bin/commonplace" "$out/bin/${command}"
@@ -108,6 +112,7 @@ in
   checks.tests = craneLib.cargoTest (
     gui
     // {
+      nativeBuildInputs = gui.nativeBuildInputs ++ [ pkgs.poppler-utils ];
       preCheck = ''
         export HOME="$TMPDIR"
         export COMMONPLACE_HOME="$TMPDIR/test-library"

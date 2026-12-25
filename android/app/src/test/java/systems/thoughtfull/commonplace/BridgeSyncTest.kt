@@ -130,6 +130,54 @@ class BridgeSyncTest {
         }
     }
 
+    @Test fun readingPositionAndNotesPaneSyncWithoutChangingTheBody() = runBlocking {
+        assumeTrue("Set COMMONPLACE_TEST_CLI to enable peer tests", program.isNotEmpty())
+        Library(data.newFolder("first")).use { first ->
+            Library(data.newFolder("second")).use { second ->
+                await { first.status().network == "ready" && second.status().network == "ready" }
+                val invitation = first.call("invite", "space" to first.status().captureSpace)
+                second.call("join", "ticket" to invitation.getString("ticket"))
+                val source = data.newFile("reading.pdf").apply { writeText("%PDF-1.4\n") }
+                val pdf = first.importFile(source, mime = "application/pdf")
+                val position = PdfPosition(7, 617_000)
+                first.pdfPosition(pdf, position)
+                first.pdfNotesVisible(pdf, true)
+                first.call("sync")
+                await { second.list(kind = "file").any { it.id == pdf.id } }
+                await { second.pdfPosition(pdf) == position && second.pdfNotesVisible(pdf) }
+                val next = PdfPosition(14, 321_000)
+                second.pdfPosition(pdf, next)
+                second.call("sync")
+                await { first.pdfPosition(pdf) == next }
+                assertTrue(first.pdfNotesVisible(pdf))
+                assertEquals(pdf.version, first.get(pdf.id).version)
+                assertEquals(pdf.modified, second.get(pdf.id).modified)
+            }
+        }
+    }
+
+    @Test fun offlinePdfHighlightReplicatesAndCanBeEditedOnLinux() = paired { phone ->
+        val source = data.newFile("reading.pdf").apply { writeText("%PDF-1.4\n") }
+        val pdf = phone.importFile(source, mime = "application/pdf")
+        val selection = PdfSelection("Read this passage", listOf(PdfBox(100_000, 200_000, 450_000, 250_000)))
+        val note = phone.saveHighlight(pdf, 2, selection)
+        assertFalse(note.inbox)
+        serve {
+            phone.call("sync")
+            cli("sync")
+            await { cli("list", "--kind", "highlight").getJSONArray("notes").length() == 1 }
+            val synced = cli("get", note.id).note()
+            assertEquals(note.highlight, synced.highlight)
+            assertEquals(note.body, synced.body)
+            assertTrue(synced.body.contains("[[${pdf.id}#highlight-${note.id}|Show in PDF"))
+            cli("edit", note.id, "Commentary from Linux")
+            await { phone.get(note.id).body == "Commentary from Linux" }
+            assertEquals(selection.quote, phone.pdfHighlights(pdf).single().highlight?.quote)
+            cli("trash", note.id)
+            await { phone.pdfHighlights(pdf).isEmpty() }
+        }
+    }
+
     @Test fun spaceNamesSyncAndPairedDeviceNamesStayLocal() = paired { phone ->
         val original = phone.status()
         val space = original.captureSpace

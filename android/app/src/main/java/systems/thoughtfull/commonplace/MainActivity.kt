@@ -120,7 +120,9 @@ private fun ColumnScope.LibraryScreen(library: Library, initialNote: String?, in
         inboxReview -> InboxReview(library, state) { inboxReview = false }
         settings -> Spaces(library, state, invitation, { status = it }) { settings = false }
         note != null -> key(note) {
-            Editor(library, note, state, open = { history = history + it }, done = { history = history.dropLast(1) })
+            val target = noteTarget(note)
+            Editor(library, target.id, state, open = { history = history + it },
+                done = { history = history.dropLast(1) }, highlight = target.highlight)
         }
         hub == "spaced" -> SpacedReview(library, state, null) { hub = "" }
         hub == "trash" -> {
@@ -226,7 +228,7 @@ private fun Browser(
             failure = null
             if (search.isNotBlank()) delay(140)
             val kinds = when {
-                !tasks && !trash -> listOf("memo", "file")
+                !tasks && !trash -> listOf("memo", "file", "highlight")
                 view == "series" -> listOf("series")
                 tasks && view == "all" -> listOf("task", "project")
                 else -> null
@@ -346,6 +348,7 @@ private fun Browser(
                             style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                         val summary = note.summary(blockers[note.blocker])
                         val detail = when {
+                            note.highlight != null -> "PDF · Page ${note.highlight.page}  ·  " + status.spaceName(note.space)
                             note.attachment != null -> note.attachment.detail(context) + "  ·  " + note.attachment.name
                             note.kind == "memo" -> note.body.substringAfter('\n', "").lineSequence()
                                 .firstOrNull { it.isNotBlank() }?.trim().orEmpty().ifBlank { status.spaceName(note.space) }
@@ -375,6 +378,7 @@ private fun Browser(
                     } else {
                         if (note.kind == "memo") Label(timestamp(note.modified).substringBefore(','))
                         if (note.attachment != null) Label("File")
+                        if (note.highlight != null) Label("Highlight")
                         Label("›")
                     }
                 }

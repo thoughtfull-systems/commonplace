@@ -28,7 +28,7 @@ Memos written directly in the editor, tasks added to projects, journal entries, 
 
 **Decision 6. Deleting an article deletes its owned images.** Trash and restore them together. Before permanent deletion, including when emptying Trash, check for links and embeds from notes that will survive. If any would break, show the affected images and referring notes. Let me promote selected images to standalone notes, proceed with deletion, or cancel. Promotion preserves the image IDs. Permanently delete the article and all images it still owns, even those with incoming links.
 
-**Decision 7. PDF highlights are independent notes.** Create each highlight in the PDF’s space with the quotation, my commentary, and a link to the exact passage. I can move the highlight and the PDF independently. Deleting the PDF leaves the highlight, quotation, and commentary intact. The source link can show that the PDF is unavailable. Highlights are searchable, linkable, and eligible for spaced review.
+**Decision 7. PDF highlights are independent notes.** Create each highlight in the PDF’s space with the quotation, my commentary, and a link to the exact passage. An area highlight can mark a page without selectable text. I can move the highlight and the PDF independently. Deleting the PDF leaves the highlight, quotation, and commentary intact. The source link can show that the PDF is unavailable. Highlights are searchable, linkable, and eligible for spaced review.
 
 **Decision 8. A task belongs to at most one project.** A task can stand alone or name one project through a typed link in its project field. That field determines whose task list it appears in. Any number of other projects can reference the task through Markdown links and appear in its backlinks. Link reference material from the project’s Markdown body.
 
@@ -202,7 +202,7 @@ Use Zibaldone’s note-body syntax across note kinds on Linux and Android. Store
 
 Carry over Zibaldone’s files, images, and web clipper. Save article text, images, source URL, author, and publication date when available. Save web PDFs directly. Preserve timestamped YouTube transcripts so I can search the transcript and jump to the matching part of the video. When captions are unavailable, keep the video details and tell me the transcript is missing.
 
-Open a PDF where I left off and let me write beside it. Following a highlight’s source link opens the PDF at the marked passage whenever the document is available. A highlight can become the source for a recall card.
+Scroll continuously through a PDF and reopen it where I left off, including on another synced device. Let me show or hide its editable note pane and remember that choice for the document. Following a highlight’s source link opens the PDF at the marked passage whenever the document is available. A highlight can become the source for a recall card.
 
 Keep built-in AI chat alongside the current note. Try Zibaldone’s device-local session with an option to save a conversation as an editable transcript note. Let me choose which spaces the assistant can search and read. Link answers back to source notes. Keep custom instructions in an ordinary note and the model selection and credentials on each device. If chat gets editing tools, use the CLI’s check for intervening edits.
 

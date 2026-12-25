@@ -22,6 +22,7 @@ mod inbox;
 mod journal;
 mod layout;
 mod markdown;
+mod pdf;
 mod review;
 mod spaces;
 #[cfg(test)]
@@ -87,6 +88,7 @@ pub fn run(core: Arc<Core>, commands: mpsc::Receiver<String>) {
     // The first activation is delivered on the same queue as subsequent commands.
     app.connect_activate(|_| {});
     app.run_with_args::<&str>(&[]);
+    pdf::finish_rendering();
     tray.abort();
 }
 
@@ -159,6 +161,7 @@ struct Workspace {
     // True while replacing widgets' content programmatically.
     loading: Cell<bool>,
     dirty: Cell<bool>,
+    ordinary_file_notes: Cell<bool>,
     history: RefCell<Vec<details::Location>>,
     today: Cell<chrono::NaiveDate>,
 }
@@ -179,6 +182,7 @@ impl Workspace {
             save_after: Cell::default(),
             loading: Cell::default(),
             dirty: Cell::default(),
+            ordinary_file_notes: Cell::new(true),
             history: RefCell::default(),
             today: Cell::new(Local::now().date_naive()),
         });
@@ -193,6 +197,21 @@ impl Workspace {
         self.capture.connect(ui);
         details::connect(ui);
         weekly::connect(ui);
+        self.layout.file_notes_toggle.connect_toggled(glib::clone!(
+            #[weak]
+            ui,
+            move |toggle| {
+                if ui.loading.get() { return; }
+                let note = ui.current.borrow();
+                if pdf::is_pdf(&note) && note["trashed"] != true {
+                    let request = json!({"op":"pdf_position","id":note["id"],"blob":note["blob"],"notes-visible":toggle.is_active()});
+                    drop(note);
+                    ui.request(request);
+                } else if note["kind"] == "file" {
+                    ui.ordinary_file_notes.set(toggle.is_active());
+                }
+            }
+        ));
         action(
             w,
             "inbox-review",
@@ -208,10 +227,13 @@ impl Workspace {
             ui,
             #[upgrade_or]
             glib::Propagation::Proceed,
-            move |_| if inbox::stop(&ui) && ui.save() {
-                glib::Propagation::Proceed
-            } else {
-                glib::Propagation::Stop
+            move |_| {
+                if inbox::stop(&ui) && ui.save() {
+                    ui.layout.pdf_viewer.save_position();
+                    glib::Propagation::Proceed
+                } else {
+                    glib::Propagation::Stop
+                }
             }
         ));
         action(
@@ -485,7 +507,11 @@ impl Workspace {
         if !self.save() {
             return;
         }
-        if let Some(id) = id {
+        if let Some(target_id) = id {
+            let (id, fragment) = target_id.split_once('#').unwrap_or((target_id, ""));
+            let highlight = fragment
+                .strip_prefix("highlight-")
+                .filter(|id| !id.is_empty());
             if !inbox::stop(self) {
                 return;
             }
@@ -515,6 +541,16 @@ impl Workspace {
             self.refresh(true);
             self.reload(Some(id));
             self.focus_editor();
+            if let Some(highlight) = highlight {
+                if !pdf::is_pdf(&target) || target["trashed"] == true {
+                    self.toast("The source PDF is unavailable");
+                } else {
+                    self.layout.pdf_viewer.jump(highlight);
+                    if self.current.borrow()["file-available"] != true {
+                        files::download_current(self);
+                    }
+                }
+            }
         } else {
             self.refresh(true);
         }
@@ -528,6 +564,7 @@ impl Workspace {
             self.capture
                 .notify("Save or discard your capture before quitting");
         } else if let Some(app) = self.window.application() {
+            self.layout.pdf_viewer.save_position();
             app.quit();
         }
     }
@@ -567,6 +604,7 @@ impl Workspace {
             return false;
         }
         self.history.borrow_mut().clear();
+        self.layout.pdf_viewer.save_position();
         self.current.take();
         self.layout.pages.set_visible_child_name("library");
         self.reload(None);
@@ -634,7 +672,7 @@ impl Workspace {
         }
         l.update_mode();
         let mut request = match view {
-            "memos" => json!({"op":"list","kinds":["memo","file"],"inbox":false}),
+            "memos" => json!({"op":"list","kinds":["memo","file","highlight"],"inbox":false}),
             "journals" => json!({"op":"list","kind":"journal"}),
             "timeline" => json!({"op":"list","kind":"entry"}),
             "recurrences" => json!({"op":"list","kind":"series","inbox":false}),
@@ -695,6 +733,13 @@ impl Workspace {
             l.render_rows(self, &status, &notes);
             *self.notes.borrow_mut() = notes;
         }
+        if self.current.borrow()["id"] != selected["id"]
+            || self.current.borrow()["blob"] != selected["blob"]
+            || self.current.borrow()["trashed"] != selected["trashed"]
+        {
+            l.pdf_viewer.save_position();
+        }
+        self.restore_notes_pane(&selected);
         l.display(&status, &selected, current_index, self.notes.borrow().len());
         journal::update_timeline_chart(self);
         if selected.is_null() && l.pages.visible_child_name().as_deref() == Some("note") {
@@ -705,7 +750,36 @@ impl Workspace {
         l.panel.display(self, &selected);
         self.loading.set(false);
         l.file_preview.display(&self.core, &selected);
+        l.pdf_viewer.display(self, &selected);
         self.load(selected);
+    }
+
+    fn restore_notes_pane(&self, selected: &Value) {
+        let current = self.current.borrow();
+        if current["id"] == selected["id"]
+            && current["blob"] == selected["blob"]
+            && current["trashed"] == selected["trashed"]
+        {
+            return;
+        }
+        drop(current);
+        if selected["kind"] != "file" || selected["trashed"] == true {
+            return;
+        }
+        let visible = if pdf::is_pdf(selected) {
+            call(
+                &self.core,
+                json!({"op":"pdf_position","id":selected["id"],"blob":selected["blob"]}),
+            )
+            .ok()
+            .and_then(|position| position["notes-visible"].as_bool())
+            .unwrap_or(false)
+        } else {
+            self.ordinary_file_notes.get()
+        };
+        let was_loading = self.loading.replace(true);
+        self.layout.file_notes_toggle.set_active(visible);
+        self.loading.set(was_loading);
     }
 
     fn select(self: &Rc<Self>, index: i32) {

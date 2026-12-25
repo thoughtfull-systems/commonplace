@@ -48,7 +48,17 @@ Production uses `systems.thoughtfull.commonplace.next` and can run alongside Com
 
 Use **Memos → Import** to pick a file, or share one file to Commonplace from another app and tap **Save file**. Both add a copy directly alongside your memos in the device’s default space. The filename supplies the initial title unless you include a note with the share. Edit the Markdown independently of the file or explicitly queue the note in Inbox. To give a PDF a reading deadline, create a task and link to the PDF note.
 
-Open a file note to see its attachment. On wider screens the Markdown note appears beside the attachment and can be hidden. On a phone, use **Show notes** and **Show file** to switch between them. Available images fill the attachment pane. **Open** passes a read-only copy to an installed viewer. **Share** sends a copy of the file without the Markdown. To revisit files in spaced review, set the kind filter to **File**.
+Open a file note to see its attachment. On wider screens the Markdown note appears beside the attachment and can be hidden. On a phone, use **Show notes** and **Show file** to switch between them. Available images and PDFs have a built-in viewer. **Open externally** for PDFs and **Open** for other files pass a read-only copy to an installed viewer. **Share** sends a copy of the file without the Markdown. To revisit files in spaced review, set the kind filter to **File**.
+
+### Reading and highlighting PDFs
+
+PDFs open with notes hidden until you choose **Show notes**. On a wide screen this opens the editable note beside the PDF. On a phone, tap **Show file** to return to the same passage. Commonplace remembers this setting separately for each PDF.
+
+Scroll continuously between pages, tap the arrows to move one page, or tap the page number to jump. Pinch or use the zoom buttons to change magnification. Tap the percentage to fit the page width. Your reading position syncs with the note when you leave the reader, pause the app, or stop scrolling for 30 seconds.
+
+On Android 15 or later and updated Android 12–14 devices with PDF text selection, double-tap a word or press and hold, then drag over text on one page. Tap **Highlight** to save the selection directly as a Markdown note. On scans and devices without PDF text selection, hold and drag to draw a region. **Add quote** lets you enter text for that region.
+
+Tap a mark or choose a passage from **Highlights**, then use **Open note** to edit it or **Copy link** to copy a wikilink to that exact passage. A highlight note's **Show in PDF** link returns to its mark. Highlights appear in **Memos** and have their own spaced review schedule.
 
 Under **More → Spaces & sync**, choose a file policy for each space on this phone. **On demand** is the Android default. Notes sync first and you can edit their Markdown offline. Use **Download** in the attachment pane while a peer holding the file is connected to make it available offline. Opening or sharing a missing file or moving it to another space can also require a connection. **Full copy** downloads files automatically. Switching back to on demand keeps existing copies.
 

@@ -2,7 +2,7 @@
 
 A private, local-first notebook for one person across multiple devices. Quick capture always saves a Markdown memo to Inbox in this device’s default space. Keep the memo, turn it into a task or project, or leave it for the next pass. Notes, links, and work lists are available offline.
 
-The [reboot plan](REBOOT.md) covers the design and the remaining work, including PDF highlights and web clips. This build starts with an empty library and leaves the earlier apps alone.
+The [reboot plan](REBOOT.md) covers the design and the remaining work, including web clips and AI chat. This build starts with an empty library and leaves the earlier apps alone.
 
 ## Try it on Linux
 
@@ -44,7 +44,16 @@ The **Memos**, **Tasks**, and **Journals** tabs each take up the full window. Op
 
 Use **Import** in the Memos workspace to add a local file on Linux or Android. Each file appears directly among Memos in the device's default space with an editable Markdown note. Link to it from other notes, include it in spaced review, or explicitly queue it in Inbox. Open it from its note, using a reachable paired peer if its attachment is unavailable locally. Files are kept separately from synced note metadata. Choose full or on-demand replication in the space settings.
 
-File notes open with a dedicated attachment pane and a toggleable Markdown pane. Images can be viewed beside their notes on Linux and wider Android screens. On a phone, switch between the attachment and its note. Use **Download** for an attachment that is missing locally, or **Open file** (Linux) / **Open** (Android) to use an external viewer.
+File notes open with a dedicated attachment pane and a toggleable Markdown pane. Images and PDF pages can be viewed beside their notes on Linux and wider Android screens. On a phone, switch between the attachment and its note. Use **Download** for an attachment that is missing locally, or **Open externally** to open a PDF in another viewer.
+
+## Read and highlight PDFs
+
+Open a PDF note from Memos. Scroll continuously through the pages, navigate with the page controls, zoom, or show and hide its Markdown pane. The reader remembers your page, position, and notes-pane preference for this PDF and synchronizes them with your other devices. The notes pane starts hidden on a new PDF.
+
+- On Linux, drag across text to select a passage, double-click to select a word, or triple-click to select a paragraph. Save the selection as a highlight and copy a link to the marked passage.
+- On Android, double-tap a word or press and hold, then drag over a passage and save it as a highlight. Android 15 and later, along with updated Android 12–14 devices supporting PDF text selection, can extract the quotation. Area selection works on devices or pages without selectable text. Tap a saved highlight to revisit it or copy its link.
+
+Each highlight is its own Markdown note in the PDF's space, with a link to the marked passage. Highlights appear in Memos and can be searched, edited, moved, and included in spaced review. They sync as notes without changing the PDF bytes. You can follow a highlight's **Show in PDF** link whenever the source PDF is available.
 
 ## Follow through on a capture
 

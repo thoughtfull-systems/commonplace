@@ -60,7 +60,7 @@ data class Note(
     val recurrence: Rule?, val journal: String?, val entryOn: String?,
     val questions: String, val prompts: String, val answers: String,
     val suspended: Boolean, val reviewOn: String?, val reviewDate: String?,
-    val created: Long, val attachment: Attachment? = null,
+    val created: Long, val attachment: Attachment? = null, val highlight: PdfHighlight? = null,
 ) {
     val work get() = kind == "task" || kind == "project"
     val displayTitle get() = title.ifBlank { "Untitled" }
@@ -92,6 +92,7 @@ internal fun JSONObject.note() = Note(
         getString("blob"), getString("file-name"), text("file-mime") ?: "application/octet-stream",
         getLong("file-size"), optBoolean("file-available"),
     ) else null,
+    PdfHighlight.read(this),
 )
 
 // Opening the database and all bridge calls run off the Android main thread.

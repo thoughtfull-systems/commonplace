@@ -200,7 +200,7 @@ fun MarkdownPreview(library: Library, source: String, modifier: Modifier, open: 
                         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                             val url = request.url.toString()
                             if (url.startsWith("commonplace:note/")) {
-                                onOpen(url.substringAfter('/').substringBefore('#'))
+                                onOpen(url.substringAfter('/'))
                             } else if (request.url.scheme in listOf("http", "https")) {
                                 runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }
                             }

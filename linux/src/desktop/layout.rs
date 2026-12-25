@@ -250,6 +250,7 @@ pub(super) struct Layout {
     pub note_preview_tab: gtk::ToggleButton,
     pub note_write_tab: gtk::ToggleButton,
     pub file_preview: files::ImagePreview,
+    pub pdf_viewer: pdf::Viewer,
     pub file_notes_toggle: gtk::ToggleButton,
     pub note_pane: gtk::Box,
     file_pane: gtk::Box,
@@ -557,6 +558,8 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
     file_pane.add_css_class("file-viewer");
     file_pane.set_visible(false);
     file_pane.append(&file_preview.widget);
+    let pdf_viewer = pdf::Viewer::new();
+    file_pane.append(&pdf_viewer.widget);
     let file_empty = gtk::Box::new(Vertical, 12);
     file_empty.set_vexpand(true);
     file_empty.set_valign(Align::Center);
@@ -578,12 +581,22 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
     file_download.set_halign(Align::Center);
     file_empty.append(&file_download);
     file_pane.append(&file_empty);
-    file_preview
+    let update_placeholder = glib::clone!(
+        #[weak(rename_to=image)]
+        file_preview.widget,
+        #[weak(rename_to=pdf)]
+        pdf_viewer.widget,
+        #[weak]
+        file_empty,
+        move |_| file_empty.set_visible(!image.is_visible() && !pdf.is_visible())
+    );
+    file_preview.widget.connect_visible_notify({
+        let update = update_placeholder.clone();
+        move |_| update(())
+    });
+    pdf_viewer
         .widget
-        .bind_property("visible", &file_empty, "visible")
-        .invert_boolean()
-        .sync_create()
-        .build();
+        .connect_visible_notify(move |_| update_placeholder(()));
     let edit_tools = gtk::Box::new(Horizontal, 8);
     let preview_modes = gtk::Box::new(Horizontal, 0);
     preview_modes.add_css_class("memo-modes");
@@ -633,23 +646,73 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
         .start_child(&file_pane)
         .end_child(&note_pane)
         .resize_start_child(true)
-        .resize_end_child(true)
+        .resize_end_child(false)
         .shrink_start_child(false)
         .shrink_end_child(false)
         .wide_handle(true)
         .vexpand(true)
         .position(600)
         .build();
+    let notes_size = Rc::new(Cell::new(None::<(bool, i32)>));
     file_notes_toggle.connect_toggled(glib::clone!(
         #[weak]
         note_pane,
+        #[weak]
+        note_split,
+        #[weak]
+        file_pane,
         move |toggle| {
+            let horizontal = note_split.orientation() == Horizontal;
+            let size = if horizontal {
+                note_split.width()
+            } else {
+                note_split.height()
+            };
+            if !toggle.is_active()
+                && file_pane.is_visible()
+                && note_pane.is_visible()
+                && size > note_split.position()
+            {
+                notes_size.set(Some((horizontal, size - note_split.position())));
+            }
             note_pane.set_visible(toggle.is_active());
             toggle.set_label(if toggle.is_active() {
                 "Hide notes"
             } else {
                 "Show notes"
             });
+            if toggle.is_active() {
+                let notes_size = notes_size.clone();
+                note_split.add_tick_callback(glib::clone!(
+                    #[weak]
+                    note_pane,
+                    #[weak]
+                    file_pane,
+                    #[upgrade_or]
+                    glib::ControlFlow::Break,
+                    move |split, _| {
+                        if !file_pane.is_visible() || !note_pane.is_visible() {
+                            return glib::ControlFlow::Break;
+                        }
+                        let horizontal = split.orientation() == Horizontal;
+                        let size = if horizontal {
+                            split.width()
+                        } else {
+                            split.height()
+                        };
+                        if size <= 0 {
+                            return glib::ControlFlow::Continue;
+                        }
+                        let saved = notes_size
+                            .get()
+                            .filter(|(orientation, _)| *orientation == horizontal)
+                            .map(|(_, size)| size);
+                        let preferred = saved.unwrap_or((size / 3).clamp(200, 440));
+                        split.set_position(size - preferred.min(size / 2));
+                        glib::ControlFlow::Break
+                    }
+                ));
+            }
         }
     ));
     page.append(&panel_controls.heading);
@@ -762,6 +825,7 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
             note_preview_tab,
             note_write_tab: write_tab,
             file_preview,
+            pdf_viewer,
             file_notes_toggle,
             note_pane,
             file_pane,

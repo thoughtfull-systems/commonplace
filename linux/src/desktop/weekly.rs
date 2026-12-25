@@ -4,7 +4,7 @@ use super::*;
 use forms::{choices, date, group, optional, present};
 use gtk::Orientation::{Horizontal, Vertical};
 
-pub(super) const KINDS: [&str; 8] = [
+pub(super) const KINDS: [&str; 9] = [
     "All kinds",
     "Memos",
     "Tasks",
@@ -13,11 +13,19 @@ pub(super) const KINDS: [&str; 8] = [
     "Journals",
     "Entries",
     "Files",
+    "PDF highlights",
 ];
 pub(super) fn kind(i: u32) -> Option<&'static str> {
     i.checked_sub(1).and_then(|i| {
         [
-            "memo", "task", "project", "series", "journal", "entry", "file",
+            "memo",
+            "task",
+            "project",
+            "series",
+            "journal",
+            "entry",
+            "file",
+            "highlight",
         ]
         .get(i as usize)
         .copied()
