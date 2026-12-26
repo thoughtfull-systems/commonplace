@@ -152,6 +152,7 @@ impl Store {
                 }
                 let mut n = read_note(&map, space, &key);
                 if (view == "trash") != (n["trashed"] == true)
+                    || (n["owner"].is_string() && linked.is_none() && req["include-owned"] != true)
                     || req["kind"].as_str().is_some_and(|kind| n["kind"] != kind)
                     || kinds.is_some_and(|kinds| !kinds.contains(&n["kind"]))
                     || (req["inbox"].is_boolean() && n["inbox"] != req["inbox"])

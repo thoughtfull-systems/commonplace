@@ -1,5 +1,6 @@
 //! Render the Markdown dialect shared with Zibaldone for both clients.
 mod body;
+pub(crate) use body::wikilinks;
 mod lists;
 pub use lists::{ListKey, list_edit};
 mod markup;

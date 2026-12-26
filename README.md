@@ -2,7 +2,7 @@
 
 A private, local-first notebook for one person across multiple devices. Quick capture always saves a Markdown memo to Inbox in this device’s default space. Keep the memo, turn it into a task or project, or leave it for the next pass. Notes, links, and work lists are available offline.
 
-The [reboot plan](REBOOT.md) covers the design and the remaining work, including web clips and AI chat. This build starts with an empty library and leaves the earlier apps alone.
+The [reboot plan](REBOOT.md) covers the design and the remaining work, including video transcripts and AI chat. This build starts with an empty library and leaves the earlier apps alone.
 
 ## Try it on Linux
 
@@ -39,6 +39,10 @@ The **Memos**, **Tasks**, and **Journals** tabs each take up the full window. Op
 - **Memos** is for writing, search and links. Switch between **Markdown** and **Preview** in the note itself (**Ctrl+P** on Linux). The preview supports lists, checkboxes, pipe tables, fenced `table` blocks, math and Mermaid.
 - **Tasks** opens in **Do** for available work. Open **Plan** to clarify projects without a next action or notes you’ve queued for planning. Use **All tasks** for browsing and **Series** for recurrence templates.
 - **Journals** opens the combined entry timeline. Narrow it by journal or date, open the journal list to see definitions, or add a journal or entry. Both clients can chart measurements or counts for a selected journal.
+
+## Clip web articles
+
+Click the [Firefox Web Clipper](firefox/README.md) on Linux to save the current article and its images directly to **Memos**. Open the clip on Linux or a paired Android device to read it in Preview, follow the source link or edit the Markdown. Select an inline image to open its file note. Choose **Make standalone image** to keep it separately when you trash the article.
 
 ## Import and open files
 
@@ -103,4 +107,4 @@ python3 tests/weekly.py
 python3 tests/roundtrip.py
 ```
 
-The last test starts isolated Linux peers with real local sockets. It covers a first-run invite, pairing, offline capture and restarts, CLI edits, search, propagation through an intermediary, backup restoration, a project move between independently paired spaces, recurring tasks, journal answers and review state. Pass a headless binary as its first argument to exercise that build. The [Android test instructions](docs/android.md) cover the Kotlin-to-Rust round trip and device test.
+The last test starts isolated Linux peers with real local sockets. It covers a first-run invite, pairing, offline capture and restarts, CLI edits, search, propagation through an intermediary, backup restoration, a project move between independently paired spaces, recurring tasks, journal answers, review state and offline article images. Pass a headless binary as its first argument to exercise that build. The [Android test instructions](docs/android.md) cover the Kotlin-to-Rust round trip and device test.

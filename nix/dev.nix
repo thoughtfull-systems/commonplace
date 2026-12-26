@@ -19,6 +19,8 @@ in
     gtk4
     libadwaita
     mold
+    nodejs
+    python3
     pkg-config
     poppler
     poppler-utils

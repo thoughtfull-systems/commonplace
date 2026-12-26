@@ -32,6 +32,10 @@ Gradle, SDK, and NDK. Run the following outside the Linux development shell.
 devenv --profile android shell -- ./android/build.sh
 ```
 
+## Firefox
+
+See [the web clipper](../firefox/README.md) for the development and production XPIs and native messaging host registration.
+
 ## Package and test
 
 ```sh

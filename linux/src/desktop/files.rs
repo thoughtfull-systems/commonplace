@@ -1,6 +1,85 @@
 //! Import file notes and open a materialized attachment with the desktop's
 //! default application. The potentially slow core operations run off GTK.
 use super::*;
+use gtk::gdk_pixbuf::Pixbuf;
+
+/// Pixels can travel from a worker thread to a GTK texture without encoding and
+/// decoding another image. The worker owns all file and network access.
+pub(super) struct Thumbnail {
+    pixels: glib::Bytes,
+    width: i32,
+    height: i32,
+    stride: usize,
+    alpha: bool,
+}
+
+impl Thumbnail {
+    pub(super) fn texture(&self) -> gtk::gdk::MemoryTexture {
+        let format = if self.alpha {
+            gtk::gdk::MemoryFormat::R8g8b8a8
+        } else {
+            gtk::gdk::MemoryFormat::R8g8b8
+        };
+        gtk::gdk::MemoryTexture::new(self.width, self.height, format, &self.pixels, self.stride)
+    }
+}
+
+pub(super) fn thumbnail(
+    core: &Core,
+    id: &str,
+    local: bool,
+    (width, height): (i32, i32),
+) -> Option<Thumbnail> {
+    let reply = call(core, json!({"op":"open_file","id":id,"local-only":local})).ok()?;
+    let path = reply["path"].as_str()?;
+    let image = if reply["file-mime"] == "image/webp" {
+        // GdkPixbuf does not include WebP on all desktop installations.
+        let mut decoder =
+            image_webp::WebPDecoder::new(std::io::BufReader::new(std::fs::File::open(path).ok()?))
+                .ok()?;
+        decoder.set_memory_limit(64 * 1024 * 1024);
+        let bytes = decoder
+            .output_buffer_size()
+            .filter(|n| *n <= 64 * 1024 * 1024)?;
+        let mut pixels = vec![0; bytes];
+        decoder.read_image(&mut pixels).ok()?;
+        let (w, h) = decoder.dimensions();
+        let (w, h) = (i32::try_from(w).ok()?, i32::try_from(h).ok()?);
+        let alpha = decoder.has_alpha();
+        let decoded = Pixbuf::from_bytes(
+            &glib::Bytes::from_owned(pixels),
+            gtk::gdk_pixbuf::Colorspace::Rgb,
+            alpha,
+            8,
+            w,
+            h,
+            w * if alpha { 4 } else { 3 },
+        );
+        let scale = (f64::from(width) / f64::from(w)).min(f64::from(height) / f64::from(h));
+        if scale < 1. {
+            decoded.scale_simple(
+                (f64::from(w) * scale).round().max(1.) as i32,
+                (f64::from(h) * scale).round().max(1.) as i32,
+                gtk::gdk_pixbuf::InterpType::Bilinear,
+            )?
+        } else {
+            decoded
+        }
+    } else {
+        let (format, w, h) = Pixbuf::file_info(path)?;
+        if !local && !matches!(format.name().as_deref(), Some("png" | "jpeg" | "gif")) {
+            return None;
+        }
+        Pixbuf::from_file_at_scale(path, width.min(w), height.min(h), true).ok()?
+    };
+    Some(Thumbnail {
+        pixels: image.read_pixel_bytes(),
+        width: image.width(),
+        height: image.height(),
+        stride: image.rowstride() as usize,
+        alpha: image.has_alpha(),
+    })
+}
 
 /// Local image previews are bounded and decoded outside the GTK thread.
 pub(super) struct ImagePreview {
@@ -55,23 +134,14 @@ impl ImagePreview {
         let core = core.clone();
         let picture = self.widget.clone();
         let current = self.current.clone();
-        let (width, height) = self.size;
+        let size = self.size;
         glib::spawn_future_local(async move {
             let id = key.0.clone();
-            let thumbnail = gio::spawn_blocking(move || {
-                let reply =
-                    call(&core, json!({"op":"open_file","id":id,"local-only":true})).ok()?;
-                let path = reply["path"].as_str()?;
-                let pixbuf =
-                    gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(path, width, height, true).ok()?;
-                pixbuf.save_to_bufferv("png", &[]).ok()
-            })
-            .await;
+            let image = gio::spawn_blocking(move || thumbnail(&core, &id, true, size)).await;
             if *current.borrow() == Some(key)
-                && let Ok(Some(bytes)) = thumbnail
-                && let Ok(texture) = gtk::gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes))
+                && let Ok(Some(thumb)) = image
             {
-                picture.set_paintable(Some(&texture));
+                picture.set_paintable(Some(&thumb.texture()));
                 picture.set_visible(true);
             }
         });

@@ -41,7 +41,7 @@ fn reference(map: &LoroMap) -> Result<Option<(String, u64)>> {
     Ok(Some((hash, size)))
 }
 
-fn available(path: &Path, size: u64) -> bool {
+pub(super) fn available(path: &Path, size: u64) -> bool {
     fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() == size)
 }
 
@@ -141,13 +141,14 @@ fn copy_hashed(source: &Path, temp: &Path) -> Result<(String, u64)> {
     Ok((hash.finalize().to_hex().to_string(), size))
 }
 
-fn publish(temp: &Path, destination: &Path) -> Result<()> {
+pub(super) fn publish(temp: &Path, destination: &Path) -> Result<()> {
     fs::rename(temp, destination)?;
     File::open(destination.parent().ok_or("Missing attachment directory")?)?.sync_all()?;
     Ok(())
 }
 
 pub(crate) struct ImportPlan {
+    article: Option<String>,
     space: String,
     directory: PathBuf,
     source: PathBuf,
@@ -409,7 +410,22 @@ impl Store {
         } else {
             name.clone()
         };
-        let space = self.config.default.clone();
+        let article = req
+            .get("article")
+            .map(|_| field(req, "article"))
+            .transpose()?;
+        let space = if let Some(parent) = article {
+            if !mime.starts_with("image/") {
+                return Err("Choose an image to embed in this article".into());
+            }
+            let note = self.note(parent)?;
+            if note["kind"] != "article" || note["trashed"] == true {
+                return Err("Choose an article outside Trash".into());
+            }
+            field(&note, "space")?.to_owned()
+        } else {
+            self.config.default.clone()
+        };
         let directory = self
             .spaces
             .get(&space)
@@ -417,6 +433,7 @@ impl Store {
             .path
             .join("blobs");
         Ok(ImportPlan {
+            article: article.map(str::to_owned),
             space,
             directory,
             source,
@@ -432,11 +449,36 @@ impl Store {
             return Err("Imported attachment unavailable".into());
         }
         let key = id();
+        let mut keys = vec![key.clone()];
+        let mut article_body = None;
+        if let Some(owner) = &plan.article {
+            let article = self.note(owner)?;
+            if article["space"] != plan.space
+                || article["trashed"] == true
+                || article["kind"] != "article"
+            {
+                return Err("The article moved or was trashed during import".into());
+            }
+            // Insert after the title using the latest body, preserving any edits
+            // made while the file was copying. Publish both updates together.
+            let body = field(&article, "body")?;
+            let (title, rest) = body.split_once('\n').unwrap_or((body, ""));
+            let updated = format!("{title}\n\n![[{key}]]\n{rest}");
+            workflow::validate_body(&json!({"body":updated}), false)?;
+            article_body = Some((owner, updated));
+            keys.push(owner.clone());
+        }
         self.spaces
             .get_mut(&plan.space)
             .ok_or("Unknown space")?
-            .change(std::slice::from_ref(&key), |doc| {
+            .change(&keys, |doc| {
                 let note = workflow::create_note(doc, &key, "file", &plan.body)?;
+                if let Some((parent, body)) = article_body {
+                    let article = map_for(doc, parent).ok_or("Missing article")?;
+                    article.insert("body", body.as_str())?;
+                    article.insert("modified", now())?;
+                    note.insert("owner", parent.as_str())?;
+                }
                 note.insert("blob", hash.as_str())?;
                 note.insert("file-name", plan.name.as_str())?;
                 note.insert("file-mime", plan.mime.as_str())?;

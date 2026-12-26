@@ -44,6 +44,10 @@ Production uses `systems.thoughtfull.commonplace.next` and can run alongside Com
 - **Memos → New memo** and **Tasks → New work** create notes outside Inbox in the capture default. In a project, **Add task** creates the task in the project’s space.
 - Memos autosave Markdown. Choose **Preview** for rendered formatting, list tables, math, and Mermaid. Enter continues Markdown lists, including inside a list table. If a peer changed the note while you were typing, **Save a copy in Inbox** preserves the draft. **More → Trash** opens trashed notes.
 
+## Web articles
+
+Pair the space where the [Firefox clipper](../firefox/README.md) saves articles. Open **Memos**, then tap an article to read it with inline images. Switch to **Markdown** to edit. Tap an image to open its note, then use **Actions → Make standalone image** to list it separately. With **On demand**, opening Preview requests missing pictures from a connected peer and caches them for offline reading. Use **Full copy** to sync all the pictures ahead of time.
+
 ## Files and images
 
 Use **Memos → Import** to pick a file, or share one file to Commonplace from another app and tap **Save file**. Both add a copy directly alongside your memos in the device’s default space. The filename supplies the initial title unless you include a note with the share. Edit the Markdown independently of the file or explicitly queue the note in Inbox. To give a PDF a reading deadline, create a task and link to the PDF note.
@@ -117,7 +121,7 @@ In **Spaces & sync**, use **Rename** beside a space to change its name across de
 
 ## Verify without a phone
 
-The JVM tests load the host Rust library through the generated Kotlin API. They check conversion, Markdown links, offline moves across restart, project tasks, focused views, recurrence, journal prompts and answers, saved filters and review schedules. To also exercise offline capture, a restart of an isolated Linux service, Inbox delivery, a CLI edit, a project move between two paired spaces, journal and review sync, and the next recurring task after completion on Linux, build the current Linux binary first. Then run
+The JVM tests load the host Rust library through the generated Kotlin API. They check conversion, Markdown links, offline moves across restart, project tasks, focused views, recurrence, journal prompts and answers, saved filters and review schedules. To also exercise Firefox clip sync, inline preview generation, on-demand image downloads, offline capture, a restart of an isolated Linux service, Inbox delivery, a CLI edit, a project move between two paired spaces, journal and review sync, and the next recurring task after completion on Linux, build the current Linux binary first. Then run
 
 ```sh
 COMMONPLACE_TEST_CLI="$PWD/target/debug/commonplace" \

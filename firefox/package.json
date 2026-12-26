@@ -1,0 +1,18 @@
+{
+  "dependencies": {
+    "defuddle": "0.19.2"
+  },
+  "devDependencies": {
+    "@types/firefox-webext-browser": "143.0.1",
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3"
+  },
+  "name": "commonplace-web-clipper",
+  "private": true,
+  "scripts": {
+    "build": "tsc --noEmit && node build.mjs",
+    "test": "npm run build && python3 tests/clip.py"
+  },
+  "type": "module",
+  "version": "0.1.1"
+}

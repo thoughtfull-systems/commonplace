@@ -76,6 +76,19 @@ class LibraryTest {
         }
     }
 
+    @Test fun memoWithEmbeddedPhotoOpensForReading() = runBlocking {
+        Library(data.newFolder()).use { app ->
+            val photo = app.importFile(data.newFile("cup.png"), mime = "image/png")
+            val embed = "![[${photo.id}]]"
+            val note = app.create("memo", "Photo\n\n$embed\n")
+            assertTrue(note.opensInPreview)
+            assertEquals("\n$embed\n", note.previewSource(note.body))
+            assertEquals(embed, note.previewSource(embed))
+            assertFalse(app.create("memo", "Photo\n[[${photo.id}]]").opensInPreview)
+            assertFalse(app.create("memo", "Example\n`$embed`").opensInPreview)
+        }
+    }
+
     @Test fun offlineCaptureEditAndProcess() = runBlocking {
         Library(data.newFolder()).use { app ->
             val personal = app.status().captureSpace

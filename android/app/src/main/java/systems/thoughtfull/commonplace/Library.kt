@@ -43,6 +43,12 @@ data class Space(
         )
 }
 data class Attachment(val blob: String, val name: String, val mime: String, val size: Long, val available: Boolean)
+data class Article(
+    val url: String, val authors: List<String>, val publishedOn: String?, val capturedAt: Long,
+) {
+    val byline get() = listOfNotNull(authors.joinToString(", ").ifBlank { null }, publishedOn)
+        .joinToString("  ·  ")
+}
 data class Status(
     val captureSpace: String, val device: String, val network: String,
     val generation: Long, val spaces: List<Space>,
@@ -61,8 +67,17 @@ data class Note(
     val questions: String, val prompts: String, val answers: String,
     val suspended: Boolean, val reviewOn: String?, val reviewDate: String?,
     val created: Long, val attachment: Attachment? = null, val highlight: PdfHighlight? = null,
+    val article: Article? = null, val owner: String? = null,
 ) {
     val work get() = kind == "task" || kind == "project"
+    val opensInPreview get() = article != null || (body.contains("![") && links.any {
+        body.contains("![[$it") || body.contains("](commonplace:note/$it")
+    })
+    fun previewSource(markdown: String): String {
+        if (kind != "memo" && attachment == null && article == null) return markdown
+        // Keep first-line pictures, which the plain-text heading cannot show.
+        return if (markdown.substringBefore('\n').contains("![")) markdown else markdown.substringAfter('\n', "")
+    }
     val displayTitle get() = title.ifBlank { "Untitled" }
     val uri get() = "commonplace:note/$id"
 }
@@ -93,6 +108,12 @@ internal fun JSONObject.note() = Note(
         getLong("file-size"), optBoolean("file-available"),
     ) else null,
     PdfHighlight.read(this),
+    if (text("kind") == "article") Article(
+        text("source-url").orEmpty(),
+        optJSONArray("authors")?.let { names -> List(names.length()) { names.getString(it) } }.orEmpty(),
+        text("published-on"), optLong("captured-at"),
+    ) else null,
+    text("owner"),
 )
 
 // Opening the database and all bridge calls run off the Android main thread.

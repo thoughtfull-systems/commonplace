@@ -621,7 +621,13 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
     note_view.add_named(&scroll(&editor), Some("markdown"));
     let note_preview = gtk::Box::new(Vertical, 14);
     inset(&note_preview, 18, 18);
-    note_view.add_named(&scroll(&note_preview), Some("preview"));
+    // Let the article scroll at its natural height. A minimum-height viewport
+    // otherwise collapses shrinkable pictures to make room for the text.
+    let viewport = gtk::Viewport::builder()
+        .vscroll_policy(gtk::ScrollablePolicy::Natural)
+        .child(&note_preview)
+        .build();
+    note_view.add_named(&scroll(&viewport), Some("preview"));
     note_view.add_css_class("classic-panel");
     doc.append(&note_view);
     write_tab.connect_toggled(glib::clone!(

@@ -192,6 +192,7 @@ fn capture_edit_process() {
     follow_through(&ui, &work, &id);
     weekly_routine(&ui);
     file_notes(&ui);
+    web_clip(&ui);
     pdf::tests::viewer_highlight_roundtrip(&ui);
     ui.open(id.as_str());
     assert!(ui.layout.note_pane.is_visible());
@@ -205,6 +206,67 @@ fn capture_edit_process() {
     assert!(ui.layout.recover.is_visible());
     ui.window.destroy();
     ui.capture.window.destroy();
+}
+
+fn inline_picture(ui: &Workspace) -> gtk::Picture {
+    assert_eq!(
+        ui.layout.note_view.visible_child_name().as_deref(),
+        Some("preview")
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let context = glib::MainContext::default();
+    loop {
+        if let Some(picture) = find(&ui.layout.note_preview, &|p: &gtk::Picture| {
+            p.paintable().is_some() && p.is_mapped() && p.width() > 0 && p.height() > 0
+        }) {
+            return picture;
+        }
+        assert!(Instant::now() < deadline, "Missing inline picture");
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn web_clip(ui: &Rc<Workspace>) {
+    let image = gtk::gdk_pixbuf::Pixbuf::new(gtk::gdk_pixbuf::Colorspace::Rgb, false, 8, 1672, 941)
+        .unwrap();
+    image.fill(0x2d3c58ff);
+    let png = image.save_to_bufferv("png", &[]).unwrap();
+    let saved = call(
+        &ui.core,
+        json!({
+            "op":"import_web_clip",
+            "clip":{"title":"Reading", "url":"https://example.org/article",
+                "body":["Before\n\n",{"image":0,"alt":"Cup"},"\n\nAfter\n\n".repeat(40)]},
+            "images":[{"data":glib::base64_encode(&png).as_str()}]
+        }),
+    )
+    .unwrap();
+    ui.open(saved["note"].as_str());
+    assert_eq!(ui.current.borrow()["kind"], "article");
+    assert!(ui.layout.note_preview_tab.is_active());
+    let picture = inline_picture(ui);
+    assert_eq!(picture.alternative_text().as_deref(), Some("Cup"));
+    // Check the allocation after the scrolled article has laid out its text.
+    let context = glib::MainContext::default();
+    context.block_on(glib::timeout_future(Duration::from_millis(100)));
+    let width = ui.layout.note_preview.width();
+    assert!(
+        picture.width() >= width.min(820) - 48 && picture.height() >= picture.width() / 2,
+        "Picture {}×{} in a {width}px preview",
+        picture.width(),
+        picture.height()
+    );
+    picture
+        .parent()
+        .unwrap()
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    assert_eq!(ui.current.borrow()["id"], saved["images"][0]);
+    assert_eq!(ui.current.borrow()["owner"], saved["note"]);
+    gtk::prelude::WidgetExt::activate_action(&ui.window, "win.promote-image", None).unwrap();
+    assert!(ui.current.borrow()["owner"].is_null());
 }
 
 fn file_notes(ui: &Rc<Workspace>) {
@@ -304,6 +366,23 @@ fn file_notes(ui: &Rc<Workspace>) {
     assert!(!ui.layout.note_pane.is_visible());
     ui.layout.file_notes_toggle.set_active(true);
     assert_eq!(text(&ui.layout.editor), "Photo\nMy notes about the photo");
+    let body = format!("A photo\n\n![[{}]]\n", image["id"].as_str().unwrap());
+    let memo = call(&ui.core, json!({"op":"create","kind":"memo","body":body})).unwrap();
+    ui.open(memo["id"].as_str());
+    assert!(
+        ui.layout.note_preview_tab.is_active(),
+        "Memo opened as Markdown"
+    );
+    assert_eq!(
+        inline_picture(ui).alternative_text().as_deref(),
+        Some("photo.png")
+    );
+    ui.layout.note_write_tab.set_active(true);
+    assert_eq!(text(&ui.layout.editor), body);
+    ui.layout.note_preview_tab.set_active(true);
+    inline_picture(ui);
+    ui.open(Some(key));
+    assert!(ui.layout.note_write_tab.is_active());
     ui.layout.file_notes_toggle.set_active(false);
 }
 

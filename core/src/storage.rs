@@ -1,6 +1,7 @@
 //! A private directory per device. Full Loro snapshots plus immutable update
 //! segments are authoritative. The in-memory FTS index can always be discarded.
 mod attachments;
+mod clips;
 mod groups;
 mod journal;
 mod pdf;
@@ -209,6 +210,11 @@ fn read_note(map: &LoroMap, space: &str, id: &str) -> Value {
         "file-name",
         "file-mime",
         "file-size",
+        "owner",
+        "source-url",
+        "published-on",
+        "authors",
+        "captured-at",
         "pdf-source",
         "pdf-blob",
         "pdf-page",
@@ -296,6 +302,16 @@ impl Space {
             if let Some(quote) = string(&map, "pdf-quote") {
                 text.push('\n');
                 text.push_str(&quote);
+            }
+            if let Some(url) = string(&map, "source-url") {
+                text.push('\n');
+                text.push_str(&url);
+            }
+            if let Some(ValueOrContainer::Value(authors)) = map.get("authors") {
+                for author in Value::from(authors).as_array().into_iter().flatten() {
+                    text.push('\n');
+                    text.push_str(author.as_str().unwrap_or_default());
+                }
             }
             self.index.execute(
                 "INSERT INTO search(id,body) VALUES(?1,?2)",
@@ -395,6 +411,9 @@ impl Space {
         let map = map_for(&self.doc, id);
         if op == "process" {
             let map = map.ok_or("Note not found")?;
+            if string(&map, "owner").is_some() {
+                return Err("Promote this image before sending it to Inbox".into());
+            }
             let inbox = req["inbox"].as_bool().ok_or("Expected inbox boolean")?;
             return self.change(&[], |_| Ok(map.insert("inbox", inbox)?));
         }
@@ -729,6 +748,7 @@ impl Store {
             "journal" => self.journal(req)?,
             "entry" => self.entry(req)?,
             "pdf_highlight" => self.add_pdf_highlight(req)?,
+            "promote_image" => self.promote_image(field(req, "id")?)?,
             "rate" | "suspend" => self.rate(op, req)?,
             "skip" => {
                 let mut change = req.clone();

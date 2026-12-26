@@ -27,7 +27,9 @@ impl Store {
     pub(super) fn group(&self, key: &str) -> Result<(String, Vec<String>)> {
         let (source, map) = self.find(key)?;
         let mut keys = vec![key.to_owned()];
-        if let Some(kind @ ("project" | "journal" | "series")) = string(&map, "kind").as_deref() {
+        if let Some(kind @ ("project" | "journal" | "series" | "article")) =
+            string(&map, "kind").as_deref()
+        {
             let doc = &self.spaces[source].doc;
             // Preserve the original task order when assigning IDs to a copy.
             if kind == "project" {
@@ -40,7 +42,8 @@ impl Store {
                 if kind == "project" && string(&child, "kind").as_deref() != Some("series") {
                     continue;
                 }
-                if string(&child, kind).as_deref() == Some(key) {
+                let relation = if kind == "article" { "owner" } else { kind };
+                if string(&child, relation).as_deref() == Some(key) {
                     keys.push(k.to_string());
                 }
             }
@@ -57,6 +60,9 @@ impl Store {
             return Err("Already in that space".into());
         }
         let note = self.note(key)?;
+        if note["owner"].is_string() {
+            return Err("Promote this image or move the entire article".into());
+        }
         if note["journal"].is_string() || note["series"].is_string() {
             return Err("Move the parent journal or series instead".into());
         }
@@ -212,6 +218,8 @@ impl Store {
                         "trashed",
                         "pdf-reading-position",
                         "pdf-notes-visible",
+                        "capture-hash",
+                        "owner",
                     ] {
                         new.delete(name)?;
                     }
@@ -222,12 +230,25 @@ impl Store {
                             new.delete(name.as_str())?;
                         }
                     }
-                    for name in ["blocked-by", "project"] {
+                    for name in ["blocked-by", "project", "owner"] {
                         if let Some(link) = string(&old, name)
                             && let Some(new_link) = ids.get(&link)
                         {
                             new.insert(name, new_link.as_str())?;
                         }
+                    }
+                    if string(&old, "kind").as_deref() == Some("article")
+                        && let Some(mut body) = string(&old, "body")
+                    {
+                        for link in crate::markdown::wikilinks(&body).into_iter().rev() {
+                            let target = link.target.split('#').next().unwrap_or_default();
+                            if let Some(new_key) = ids.get(target) {
+                                let replacement =
+                                    body[link.range.clone()].replacen(target, new_key, 1);
+                                body.replace_range(link.range, &replacement);
+                            }
+                        }
+                        new.insert("body", body.as_str())?;
                     }
                     if string(&old, "kind").as_deref() == Some("highlight")
                         && let Some(source) = string(&old, "pdf-source")

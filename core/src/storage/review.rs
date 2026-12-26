@@ -85,6 +85,9 @@ impl Store {
         let mut result = self.list(&filter)?;
         let notes = result["notes"].as_array_mut().unwrap();
         notes.retain_mut(|n| {
+            if n["owner"].is_string() {
+                return false;
+            }
             if ["inbox", "completed", "archived", "trashed", "suspended"]
                 .iter()
                 .any(|k| n[*k] == true)
@@ -119,6 +122,9 @@ impl Store {
     pub(super) fn rate(&mut self, op: &str, req: &Value) -> Result<String> {
         let key = field(req, "id")?;
         let (space, m) = self.find(key)?;
+        if string(&m, "owner").is_some() {
+            return Err("Promote this image before reviewing it separately".into());
+        }
         let space = space.to_owned();
         let db = self.spaces.get_mut(&space).unwrap();
         if op == "suspend" {

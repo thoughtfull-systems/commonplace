@@ -672,6 +672,7 @@ dependencies = [
  "chrono",
  "commonplace-core",
  "gtk4",
+ "image-webp",
  "ksni",
  "libadwaita",
  "poppler-rs",
@@ -691,6 +692,7 @@ dependencies = [
  "chrono",
  "fsrs",
  "getrandom 0.3.4",
+ "imagesize",
  "iroh",
  "iroh-mdns-address-lookup",
  "loro",
@@ -708,6 +710,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "uniffi",
+ "url",
  "uuid",
 ]
 

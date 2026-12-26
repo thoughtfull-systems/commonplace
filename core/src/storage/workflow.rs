@@ -192,6 +192,7 @@ impl Store {
                     name.as_str(),
                     "op" | "id" | "today" | "planning" | "archived" | "trashed"
                 ) || (name == "comment" && old["series"].is_string() && req["completed"] == true)
+                    || (kind == "article" && name == "authors" && op == "update")
                     || (creating && name == "body")
                     || (op != "update" && name == "kind")
                     || (matches!(kind, "task" | "project") && WORK_FIELDS.contains(&name.as_str()));
@@ -205,6 +206,13 @@ impl Store {
             ""
         };
         let mut changes = BTreeMap::<&str, Value>::new();
+        if let Some(authors) = req.get("authors") {
+            let names = Vec::<String>::deserialize(authors)?;
+            clips::validate_authors(&names)?;
+            if old["authors"] != *authors {
+                changes.insert("authors", authors.clone());
+            }
+        }
         if let Some(decision) = decision {
             if matches!(decision, "keep" | "task" | "project") {
                 changes.insert("inbox", false.into());
@@ -328,7 +336,14 @@ impl Store {
                 }
             }
         }
-        let members = if matches!(kind, "project" | "journal" | "series")
+        if old["owner"].is_string()
+            && (changes.contains_key("trashed")
+                || changes.contains_key("archived")
+                || changes.contains_key("planning"))
+        {
+            return Err("Promote this image or manage it with its article".into());
+        }
+        let members = if matches!(kind, "project" | "journal" | "series" | "article")
             && !creating
             && (changes.contains_key("archived") || changes.contains_key("trashed"))
         {
@@ -340,7 +355,8 @@ impl Store {
             self.move_group(&key, &space)?;
         }
         let db = self.spaces.get_mut(&space).ok_or("Unknown space")?;
-        let reindex = if creating || changes.contains_key("body") {
+        let reindex = if creating || changes.contains_key("body") || changes.contains_key("authors")
+        {
             std::slice::from_ref(&key)
         } else {
             &[]

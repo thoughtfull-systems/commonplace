@@ -672,7 +672,9 @@ impl Workspace {
         }
         l.update_mode();
         let mut request = match view {
-            "memos" => json!({"op":"list","kinds":["memo","file","highlight"],"inbox":false}),
+            "memos" => {
+                json!({"op":"list","kinds":["memo","file","highlight","article"],"inbox":false})
+            }
             "journals" => json!({"op":"list","kind":"journal"}),
             "timeline" => json!({"op":"list","kind":"entry"}),
             "recurrences" => json!({"op":"list","kind":"series","inbox":false}),
@@ -713,7 +715,10 @@ impl Workspace {
             && let Ok(note) = call(&self.core, json!({"op":"get","id":id}))
             && match view {
                 "memos" | "work" | "journals" | "timeline" | "recurrences" => {
-                    note["trashed"] != true && (!query.trim().is_empty() || note["inbox"] == true)
+                    note["trashed"] != true
+                        && (!query.trim().is_empty()
+                            || note["inbox"] == true
+                            || note["owner"].is_string())
                 }
                 "trash" => note["trashed"] == true,
                 _ => self.current.borrow()["version"] == note["version"],
@@ -798,7 +803,9 @@ impl Workspace {
     fn focus_editor(&self) {
         if !self.current.borrow().is_null() {
             self.layout.pages.set_visible_child_name("note");
-            if self.layout.note_pane.is_visible() {
+            if self.layout.note_pane.is_visible() && self.layout.note_preview_tab.is_active() {
+                self.layout.note_preview_tab.grab_focus();
+            } else if self.layout.note_pane.is_visible() {
                 self.layout.editor.grab_focus();
             } else {
                 self.layout.file_notes_toggle.grab_focus();
@@ -806,7 +813,7 @@ impl Workspace {
         }
     }
 
-    fn load(&self, note: Value) {
+    fn load(self: &Rc<Self>, note: Value) {
         let old = self.current.replace(note.clone());
         if old["id"] != note["id"] {
             self.layout.note_write_tab.set_active(true);
@@ -823,6 +830,11 @@ impl Workspace {
                 .editor
                 .scroll_to_iter(&mut b.start_iter(), 0.0, true, 0.0, 0.0);
             self.loading.set(false);
+            if old["id"] != note["id"] && markdown::opens_in_preview(&note) {
+                self.layout.note_preview_tab.set_active(true);
+            } else if self.layout.note_preview_tab.is_active() {
+                markdown::render(self);
+            }
         }
     }
 

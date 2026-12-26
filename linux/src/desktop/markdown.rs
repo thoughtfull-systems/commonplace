@@ -1,4 +1,4 @@
-//! Offline memo preview built from the shared Markdown parser and drawings.
+//! Offline Markdown preview built from the shared Markdown parser and drawings.
 use super::*;
 use gtk::Orientation::{Horizontal, Vertical};
 
@@ -14,74 +14,192 @@ fn escape(value: &str) -> glib::GString {
     glib::markup_escape_text(value)
 }
 
+enum Inline<'a> {
+    Text(String),
+    Image(&'a str, &'a str),
+    Formula(&'a str, bool),
+}
+
+struct ArticleImage {
+    button: glib::WeakRef<gtk::Button>,
+    alt: String,
+}
+
 struct Preview<'a> {
     page: &'a Value,
     ui: &'a Rc<Workspace>,
+    images: RefCell<std::collections::BTreeMap<String, Vec<ArticleImage>>>,
 }
 
 impl Preview<'_> {
-    fn markup(&self, content: &[Value]) -> String {
-        let mut out = String::new();
-        use std::fmt::Write;
+    fn inlines<'a>(&self, content: &'a [Value], parts: &mut Vec<Inline<'a>>) {
         for node in content {
             let data = &node["data"];
-            let tag = match node["type"].as_str() {
-                Some("strong") => "<b>",
-                Some("emphasis") => "<i>",
-                Some("strikethrough") => "<s>",
-                Some("underline") => "<u>",
-                Some("highlight") => "<span background=\"#edaf6d\" foreground=\"#21190e\">",
-                _ => "",
-            };
-            if !tag.is_empty() {
-                let closing = tag[1..].split([' ', '>']).next().unwrap();
-                let _ = write!(out, "{tag}{}</{closing}>", self.markup(array(data)));
+            let kind = str_value(&node["type"]);
+            let url = str_value(&data["url"]);
+            let target = str_value(&data["target"]);
+            let id = match kind {
+                "image" => url.strip_prefix("commonplace:note/"),
+                "embed" => Some(target),
+                _ => None,
+            }
+            .and_then(|value| value.split('#').next());
+            if let Some(id) = id
+                && self.page["embeds"][id].is_object()
+            {
+                let alt = data[if kind == "embed" { "label" } else { "alt" }]
+                    .as_str()
+                    .unwrap_or_default();
+                parts.push(Inline::Image(id, alt));
                 continue;
             }
-            let link = |url: &str, label: String| {
-                if url.starts_with("https://")
-                    || url.starts_with("http://")
-                    || url.starts_with("commonplace:note/")
-                {
-                    format!("<a href=\"{}\">{label}</a>", escape(url))
-                } else {
-                    label
-                }
+            let wrap = match kind {
+                "strong" => Some(("b", "")),
+                "emphasis" => Some(("i", "")),
+                "strikethrough" => Some(("s", "")),
+                "underline" => Some(("u", "")),
+                "highlight" => Some(("span", r##" background="#edaf6d" foreground="#21190e""##)),
+                _ => None,
             };
-            match node["type"].as_str() {
-                Some("code") => {
-                    let _ = write!(out, "<tt>{}</tt>", escape(str_value(data)));
+            if let Some((tag, attributes)) = wrap {
+                let start = parts.len();
+                self.inlines(array(data), parts);
+                for part in &mut parts[start..] {
+                    if let Inline::Text(text) = part {
+                        *text = format!("<{tag}{attributes}>{text}</{tag}>");
+                    }
                 }
-                Some("soft-break") => out.push(' '),
-                Some("hard-break") => out.push('\n'),
-                Some("link") => out.push_str(&link(
-                    str_value(&data["url"]),
-                    self.markup(array(&data["content"])),
+                continue;
+            }
+            match kind {
+                "math" => parts.push(Inline::Formula(
+                    str_value(&data["source"]),
+                    data["display"] == true,
                 )),
-                Some("wiki-link" | "embed") => {
-                    let target = str_value(&data["target"]);
-                    let id = target.split('#').next().unwrap_or_default();
-                    let title = self.page["titles"][id]
-                        .as_str()
-                        .filter(|title| !title.is_empty())
-                        .unwrap_or(id);
-                    let label = if let Some(text) = data["label"].as_str() {
-                        escape(text).to_string()
-                    } else if data["label"].is_array() {
-                        self.markup(array(&data["label"]))
+                "code" => parts.push(Inline::Text(format!(
+                    "<tt>{}</tt>",
+                    escape(str_value(data))
+                ))),
+                "soft-break" => parts.push(Inline::Text(" ".into())),
+                "hard-break" => parts.push(Inline::Text("\n".into())),
+                "link" | "wiki-link" | "embed" => {
+                    let start = parts.len();
+                    let address = if kind == "link" {
+                        self.inlines(array(&data["content"]), parts);
+                        url.to_owned()
                     } else {
-                        escape(title).to_string()
+                        let id = target.split('#').next().unwrap_or_default();
+                        let title = self.page["titles"][id]
+                            .as_str()
+                            .filter(|t| !t.is_empty())
+                            .unwrap_or(id);
+                        if data["label"].is_array() {
+                            self.inlines(array(&data["label"]), parts);
+                        } else {
+                            let label = data["label"]
+                                .as_str()
+                                .filter(|v| !v.is_empty())
+                                .unwrap_or(title);
+                            parts.push(Inline::Text(escape(label).to_string()));
+                        }
+                        format!("commonplace:note/{target}")
                     };
-                    out.push_str(&link(&format!("commonplace:note/{target}"), label));
+                    if address.starts_with("https://")
+                        || address.starts_with("http://")
+                        || address.starts_with("commonplace:note/")
+                    {
+                        for part in &mut parts[start..] {
+                            if let Inline::Text(label) = part {
+                                *label = format!("<a href=\"{}\">{label}</a>", escape(&address));
+                            }
+                        }
+                    }
                 }
-                Some("image") => out.push_str(&escape(str_value(&data["alt"]))),
-                Some("math") => {
-                    let _ = write!(out, "<tt>{}</tt>", escape(str_value(&data["source"])));
-                }
-                _ => out.push_str(&escape(str_value(data))),
+                "image" => parts.push(Inline::Text(escape(str_value(&data["alt"])).to_string())),
+                _ => parts.push(Inline::Text(escape(str_value(data)).to_string())),
             }
         }
-        out
+    }
+
+    fn image(&self, id: &str, alt: &str) -> gtk::Button {
+        let alt = if alt.is_empty() {
+            self.page["embeds"][id]["file-name"]
+                .as_str()
+                .unwrap_or("Image")
+        } else {
+            alt
+        };
+        let button = gtk::Button::builder()
+            .halign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .tooltip_text(alt)
+            .child(&layout::label("Loading image…", "secondary"))
+            .build();
+        button.update_property(&[gtk::accessible::Property::Label(alt)]);
+        let ui = self.ui;
+        let target = id.to_owned();
+        button.connect_clicked(glib::clone!(
+            #[weak]
+            ui,
+            move |_| {
+                if let Some(dialog) = ui.window.visible_dialog() {
+                    dialog.close();
+                }
+                ui.visit(&target);
+            }
+        ));
+        self.images
+            .borrow_mut()
+            .entry(id.to_owned())
+            .or_default()
+            .push(ArticleImage {
+                button: button.downgrade(),
+                alt: alt.to_owned(),
+            });
+        button
+    }
+
+    fn load_images(&self) {
+        // Peer downloads and image decodes are bounded even on long articles.
+        // Copies of the same embed share one decoded texture. Leaving Preview
+        // drops the weak buttons, so subsequent requests can be skipped.
+        static WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
+        let images = self.images.take();
+        for (id, targets) in images {
+            let core = self.ui.core.clone();
+            glib::spawn_future_local(async move {
+                let Ok(_permit) = WORKERS.acquire().await else {
+                    return;
+                };
+                if targets
+                    .iter()
+                    .all(|target| target.button.upgrade().is_none())
+                {
+                    return;
+                }
+                let image =
+                    gio::spawn_blocking(move || files::thumbnail(&core, &id, false, (820, 640)))
+                        .await;
+                let texture = image.ok().flatten().map(|preview| preview.texture());
+                for target in targets {
+                    let Some(button) = target.button.upgrade() else {
+                        continue;
+                    };
+                    if let Some(texture) = texture.as_ref() {
+                        let picture = gtk::Picture::for_paintable(texture);
+                        picture.set_can_shrink(true);
+                        picture.set_alternative_text(Some(&target.alt));
+                        button.set_child(Some(&picture));
+                    } else {
+                        let label = layout::label(
+                            &format!("{} · Image unavailable", target.alt),
+                            "secondary",
+                        );
+                        button.set_child(Some(&label));
+                    }
+                }
+            });
+        }
     }
 
     fn label(&self, markup: &str, heading: bool) -> gtk::Label {
@@ -153,39 +271,52 @@ impl Preview<'_> {
     }
 
     fn paragraph(&self, parent: &gtk::Box, content: &[Value], heading: bool) {
-        if !content.iter().any(|v| v["type"] == "math") {
-            parent.append(&self.label(&self.markup(content), heading));
-            return;
-        }
-        let flow = || {
-            gtk::FlowBox::builder()
-                .selection_mode(gtk::SelectionMode::None)
-                .column_spacing(4)
-                .row_spacing(2)
-                .max_children_per_line(100)
-                .build()
-        };
-        let mut line = flow();
-        for chunk in content.chunk_by(|a, b| a["type"] != "math" && b["type"] != "math") {
-            let node = &chunk[0];
-            if node["type"] == "math" {
-                let data = &node["data"];
-                let source = str_value(&data["source"]);
-                if data["display"] == true {
-                    if line.first_child().is_some() {
-                        parent.append(&line);
-                        line = flow();
-                    }
-                    parent.append(&self.draw("display", source));
-                } else {
-                    line.insert(&self.draw("inline", source), -1);
-                }
-            } else {
-                line.insert(&self.label(&self.markup(chunk), heading), -1);
+        let mut parts = vec![];
+        self.inlines(content, &mut parts);
+        let mixed = parts
+            .iter()
+            .any(|part| matches!(part, Inline::Formula(_, false)));
+        let mut line = gtk::FlowBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .column_spacing(4)
+            .row_spacing(2)
+            .max_children_per_line(100)
+            .build();
+        let mut text = String::new();
+        for part in parts.into_iter().chain([Inline::Text(String::new())]) {
+            if let Inline::Text(value) = &part
+                && !value.is_empty()
+            {
+                text.push_str(value);
+                continue;
             }
-        }
-        if line.first_child().is_some() {
-            parent.append(&line);
+            if !text.trim().is_empty() {
+                let label = self.label(text.trim(), heading);
+                if mixed {
+                    line.insert(&label, -1);
+                } else {
+                    parent.append(&label);
+                }
+            }
+            text.clear();
+            if let Inline::Formula(source, false) = part {
+                line.insert(&self.draw("inline", source), -1);
+                continue;
+            }
+            if line.first_child().is_some() {
+                parent.append(&line);
+                line = gtk::FlowBox::builder()
+                    .selection_mode(gtk::SelectionMode::None)
+                    .column_spacing(4)
+                    .row_spacing(2)
+                    .max_children_per_line(100)
+                    .build();
+            }
+            match part {
+                Inline::Formula(source, true) => parent.append(&self.draw("display", source)),
+                Inline::Image(id, alt) => parent.append(&self.image(id, alt)),
+                _ => (),
+            }
         }
     }
 
@@ -273,16 +404,35 @@ pub(super) fn show(ui: &Rc<Workspace>) {
     }
 }
 
+/// Start in reading mode for articles and local embeds, leaving ordinary
+/// links in the editor.
+pub(super) fn opens_in_preview(note: &Value) -> bool {
+    let body = str_value(&note["body"]);
+    note["kind"] == "article"
+        || (body.contains("![")
+            && array(&note["links"])
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|id| {
+                    body.contains(&format!("![[{id}"))
+                        || body.contains(&format!("](commonplace:note/{id}"))
+                }))
+}
+
 pub(super) fn render(ui: &Rc<Workspace>) {
     if ui.current.borrow().is_null() {
         return;
     }
     let mut source = text(&ui.layout.editor);
-    if ui.current.borrow()["kind"] == "memo" {
-        source = source
-            .split_once('\n')
-            .map(|(_, body)| body.to_owned())
-            .unwrap_or_default();
+    if matches!(
+        ui.current.borrow()["kind"].as_str(),
+        Some("memo" | "article")
+    ) {
+        let (title, rest) = source.split_once('\n').unwrap_or((&source, ""));
+        // A first-line picture cannot be represented by the plain-text title.
+        if !title.contains("![") {
+            source = rest.to_owned();
+        }
     }
     let core = ui.core.clone();
     let host = &ui.layout.note_preview;
@@ -303,11 +453,15 @@ pub(super) fn render(ui: &Rc<Workspace>) {
         if let (Some(ui), Some(panel)) = (ui.upgrade(), panel.upgrade()) {
             panel.remove(&loading);
             match result {
-                Ok(Ok(page)) => Preview {
-                    page: &page,
-                    ui: &ui,
+                Ok(Ok(page)) => {
+                    let preview = Preview {
+                        page: &page,
+                        ui: &ui,
+                        images: RefCell::default(),
+                    };
+                    preview.blocks(&panel, array(&page["blocks"]));
+                    preview.load_images();
                 }
-                .blocks(&panel, array(&page["blocks"])),
                 Ok(Err(err)) => panel.append(&layout::label(&err, "secondary")),
                 Err(_) => {
                     panel.append(&layout::label("Could not render this preview", "secondary"))

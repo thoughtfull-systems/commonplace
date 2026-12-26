@@ -35,6 +35,14 @@ Use `create memo`, `create task` or `create project` for items that should skip
 Inbox. Add any existing note to Inbox with `requeue ID`. Use `queue ID` and
 `unqueue ID` for the separate planning queue.
 
+## Web articles
+
+To correct a web clip’s byline, run `commonplace update ARTICLE_ID --authors '["Taylor Turner"]'`. Supply the complete list of authors in order. The correction updates search and syncs without rewriting the Markdown.
+
+Run `commonplace import cover.png --article ARTICLE_ID` to restore a missing lead image. This puts the picture under the title and saves it with the article in the same space.
+
+Use `commonplace list --kind article` to find [Firefox clips](../firefox/README.md). Run `commonplace list --linked-from ARTICLE_ID` to see the images embedded in a clip, or `commonplace list --kind file --include-owned` to include them alongside standalone files. Use `commonplace promote-image IMAGE_ID` to keep a picture independently. Its existing links and embeds still work.
+
 ## Work and dates
 
 Use these fields on `create`, `convert` or `update` for tasks and projects.
@@ -71,7 +79,7 @@ including upcoming dates and waits.
 ## Find and read notes
 
 `list`, `search`, `inbox`, `execute`, `plan`, `review` and `backlinks ID` accept
-optional word prefixes. Combine them with `--kind memo|task|project|series|journal|entry|file|highlight`,
+optional word prefixes. Combine them with `--kind memo|article|task|project|series|journal|entry|file|highlight`,
 `--space ID`, `--project ID`, `--series ID`, `--journal ID`, `--backlinks ID` or
 `--linked-from ID`. The last filter selects the targets of a note’s Markdown
 links. Use `--today YYYY-MM-DD` to evaluate a view as of a chosen date. Use

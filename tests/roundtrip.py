@@ -1,9 +1,11 @@
 """Three peers with isolated temporary homes, using the real CLI and local UDP."""
+from base64 import b64decode
 from contextlib import ExitStack
 import json
 import os
 import shutil
 from pathlib import Path
+import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -211,3 +213,32 @@ with ExitStack() as stack:
     assert desktop.call("get", first["id"])["comment"] == "Seeds left over"
     assert desktop.call("list", "--series", series) == phone.call("list", "--series", series)
     print("Reviews, journal answers, prompt status and recurring tasks synced. Filters stayed local.")
+
+    # An article's hidden images must still reach a full-copy peer. After
+    # disconnecting, even a new peer process should be able to read the clip.
+    cup = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+    frame = json.dumps({
+        "type": "import-web-clip",
+        "clip": {"title": "Travel", "url": "https://example.org/travel",
+                 "body": ["Notes on a journey\n\n", {"image": 0, "alt": "Coffee"}]},
+        "images": [{"data": cup}],
+    }).encode()
+    response = subprocess.check_output([binary, "firefox-host"], env=desktop.env,
+                                       input=struct.pack("=I", len(frame)) + frame, timeout=25)
+    assert int.from_bytes(response[:4], sys.byteorder) == len(response) - 4
+    saved = json.loads(response[4:])["clip"]
+    article = saved["note"]
+    picture, = saved["images"]
+    assert saved["space"] == personal and not desktop.call("get", article)["inbox"]
+    assert desktop.call("list", "--linked-from", article)["notes"][0]["id"] == picture
+    desktop.call("sync")
+    wait_for(lambda: any(n["id"] == picture and n["file-available"]
+                         for n in server.call("list", "--kind", "file", "--include-owned")["notes"]), 40)
+    desktop.stop()
+    phone.stop()
+    server.stop()
+    server.start()
+    assert server.call("list", "--kind", "article")["notes"][0]["links"] == [picture]
+    assert Path(server.call("open-file", picture)["path"]).read_bytes() == b64decode(cup)
+    assert picture not in [n["id"] for n in server.call("list", "--kind", "file")["notes"]]
+    print("A full-copy peer reopened a Firefox article and its inline picture offline after restart.")

@@ -228,7 +228,7 @@ private fun Browser(
             failure = null
             if (search.isNotBlank()) delay(140)
             val kinds = when {
-                !tasks && !trash -> listOf("memo", "file", "highlight")
+                !tasks && !trash -> listOf("memo", "article", "file", "highlight")
                 view == "series" -> listOf("series")
                 tasks && view == "all" -> listOf("task", "project")
                 else -> null
@@ -285,7 +285,7 @@ private fun Browser(
         Row(Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(search, { search = it }, Modifier.weight(1f), singleLine = true,
-                placeholder = { Text(if (tasks || trash) "Find a note" else "Find memos and files") },
+                placeholder = { Text(if (tasks || trash) "Find a note" else "Find memos, articles and files") },
                 shape = RoundedCornerShape(8.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
@@ -348,6 +348,7 @@ private fun Browser(
                             style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                         val summary = note.summary(blockers[note.blocker])
                         val detail = when {
+                            note.article != null -> note.article.byline.ifEmpty { note.article.url }
                             note.highlight != null -> "PDF · Page ${note.highlight.page}  ·  " + status.spaceName(note.space)
                             note.attachment != null -> note.attachment.detail(context) + "  ·  " + note.attachment.name
                             note.kind == "memo" -> note.body.substringAfter('\n', "").lineSequence()
@@ -377,6 +378,7 @@ private fun Browser(
                         }) { Text("Restore") }
                     } else {
                         if (note.kind == "memo") Label(timestamp(note.modified).substringBefore(','))
+                        if (note.article != null) Label("Article")
                         if (note.attachment != null) Label("File")
                         if (note.highlight != null) Label("Highlight")
                         Label("›")

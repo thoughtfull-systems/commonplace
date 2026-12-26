@@ -1,8 +1,10 @@
 package systems.thoughtfull.commonplace
 
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -16,6 +18,10 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.net.toUri
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.Semaphore
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import systems.thoughtfull.commonplace.core.markdownListKey
@@ -52,7 +58,25 @@ private fun JSONArray?.each(block: (Int, JSONObject) -> Unit) {
     if (this != null) for (i in 0 until length()) optJSONObject(i)?.let { block(i, it) }
 }
 
-private class MarkdownHtml(private val data: JSONObject) {
+private const val imageOrigin = "commonplace-image://attachment/"
+private val imageWorkers = Semaphore(2)
+
+internal class MarkdownHtml(private val data: JSONObject) {
+    private val embeds = data.optJSONObject("embeds")
+    private val images = mutableSetOf<String>()
+    private fun inlineImage(target: String, label: String?, out: StringBuilder): Boolean {
+        val id = target.removePrefix("commonplace:note/").substringBefore('#')
+        val file = embeds?.optJSONObject(id) ?: return false
+        if (file.text("id") != id || file.text("file-mime")?.startsWith("image/") != true) return false
+        val alt = escaped(label?.takeIf { it.isNotBlank() } ?: file.text("file-name") ?: "Image")
+        // A local URL has no access to arbitrary files or remote page content.
+        images.add(imageOrigin + id)
+        out.append("""<a href="commonplace:note/${escaped(id)}"><img class="attachment" src="$imageOrigin${escaped(id)}" alt="$alt"></a>""")
+        return true
+    }
+
+    fun imageId(url: String) = url.takeIf { it in images }?.removePrefix(imageOrigin)
+
     private val drawings = data.getJSONObject("drawings")
     private val titles = data.getJSONObject("titles")
 
@@ -102,6 +126,8 @@ private class MarkdownHtml(private val data: JSONObject) {
                     row.optString("source"), out)
                 "link" -> if (row != null) link(row.optString("url")) { inlines(row.optJSONArray("content"), out) }
                 "wiki-link", "embed" -> if (row != null) {
+                    if (node.text("type") == "embed" && inlineImage(row.optString("target"), row.text("label"), out))
+                        return@each
                     val target = row.optString("target")
                     val id = target.substringBefore('#')
                     link("commonplace:note/$target") {
@@ -110,7 +136,8 @@ private class MarkdownHtml(private val data: JSONObject) {
                         else inlines(richLabel, out)
                     }
                 }
-                "image" -> out.append(escaped(row?.optString("alt").orEmpty()))
+                "image" -> if (row != null && !inlineImage(row.optString("url"), row.text("alt"), out))
+                    out.append(escaped(row.optString("alt")))
                 else -> out.append(escaped(value))
             }
         }
@@ -170,17 +197,45 @@ private class MarkdownHtml(private val data: JSONObject) {
     }
 }
 
+// WebView calls this on an IO thread. Only Commonplace's attachment layer may
+// fetch a missing blob from a paired peer. A failed fetch leaves a tappable alt label.
+private fun embeddedImage(library: Library, id: String): WebResourceResponse? {
+    val path = try {
+        runBlocking { library.openFile(id) }
+    } catch (_: Exception) {
+        return null
+    }
+    imageWorkers.acquireUninterruptibly()
+    return try {
+        val bitmap = decodedImage(path, 1280) ?: return null
+        val output = ByteArrayOutputStream()
+        val mime = if (bitmap.hasAlpha()) "image/png" else "image/jpeg"
+        val format = if (bitmap.hasAlpha()) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+        val encoded = try {
+            bitmap.compress(format, 87, output)
+        } finally {
+            bitmap.recycle()
+        }
+        if (encoded) WebResourceResponse(mime, null, ByteArrayInputStream(output.toByteArray())) else null
+    } catch (_: Exception) {
+        null
+    } finally {
+        imageWorkers.release()
+    }
+}
+
 @Composable
 fun MarkdownPreview(library: Library, source: String, modifier: Modifier, open: (String) -> Unit) {
     val context = LocalContext.current
     val dark = isSystemInDarkTheme()
     val onOpen by rememberUpdatedState(open)
-    var document by remember { mutableStateOf<String?>(null) }
+    var document by remember { mutableStateOf<MarkdownHtml?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(source) {
         try {
             val page = library.call("markdown", "body" to source)
-            document = MarkdownHtml(page).body()
+            error = null
+            document = MarkdownHtml(page)
         } catch (e: IllegalStateException) {
             error = e.message
         }
@@ -190,6 +245,7 @@ fun MarkdownPreview(library: Library, source: String, modifier: Modifier, open: 
         error != null -> Text(error.orEmpty(), Modifier.padding(12.dp), color = MaterialTheme.colorScheme.error)
         rendered == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
         else -> key(rendered, dark) {
+            val body = remember(rendered) { rendered.body() }
             val browser = remember {
                 WebView(context).apply {
                     setBackgroundColor(AndroidColor.TRANSPARENT)
@@ -197,6 +253,13 @@ fun MarkdownPreview(library: Library, source: String, modifier: Modifier, open: 
                     settings.allowFileAccess = false
                     settings.allowContentAccess = false
                     webViewClient = object : WebViewClient() {
+                        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                            if (request.url.scheme == "data") return null
+                            val id = rendered.imageId(request.url.toString())
+                            return id?.let { embeddedImage(library, it) }
+                                ?: WebResourceResponse("text/plain", "UTF-8", 404, "Unavailable", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                        }
+
                         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                             val url = request.url.toString()
                             if (url.startsWith("commonplace:note/")) {
@@ -214,7 +277,7 @@ fun MarkdownPreview(library: Library, source: String, modifier: Modifier, open: 
                         <!doctype html><html><head><meta charset="utf-8">
                         <meta name="viewport" content="width=device-width, initial-scale=1">
                         <meta http-equiv="Content-Security-Policy"
-                          content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
+                          content="default-src 'none'; img-src data: commonplace-image:; style-src 'unsafe-inline'">
                         <style>
                         body { font: 16px/1.55 system-ui, sans-serif; margin: 14px; color: $foreground;
                                overflow-wrap: anywhere; }
@@ -229,8 +292,9 @@ fun MarkdownPreview(library: Library, source: String, modifier: Modifier, open: 
                         td p, th p, li p { margin: 0; }
                         img { max-width: 100%; background: #fffaf2; border-radius: 3px; }
                         img.inline { vertical-align: middle; max-height: 2em; width: auto; }
+                        img.attachment { display: block; margin: .75em auto; height: auto; }
                         img.display,img.diagram { display: block; margin: .6em 0; }
-                        </style></head><body>$rendered</body></html>
+                        </style></head><body>$body</body></html>
                     """.trimIndent()
                     loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
                 }

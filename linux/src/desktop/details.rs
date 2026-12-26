@@ -13,7 +13,25 @@ pub(super) fn title(note: &Value) -> &str {
 pub(super) fn summary(core: &Core, note: &Value) -> String {
     let mut parts = Vec::new();
     if note["kind"] == "file" {
+        if note["owner"].is_string() {
+            parts.push("Article image".into());
+        }
         parts.push(files::summary(note));
+    }
+    if note["kind"] == "article" {
+        let authors = note["authors"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        if !authors.is_empty() {
+            parts.push(authors);
+        }
+        if let Some(day) = note["published-on"].as_str() {
+            parts.push(day.into());
+        }
     }
     if note["kind"] == "highlight"
         && let Some(page) = note["pdf-page"].as_u64()
@@ -245,6 +263,7 @@ pub(super) fn connect(ui: &Rc<Workspace>) {
         ("to-project", json!({"op":"convert","kind":"project"})),
         ("copy", json!({"op":"copy"})),
         ("restore", json!({"op":"update","trashed":false})),
+        ("promote-image", json!({"op":"promote_image"})),
     ] {
         action(
             w,
@@ -300,6 +319,7 @@ pub(super) struct Panel {
     rows: gtk::Box,
     menu: gtk::MenuButton,
     state: gtk::Label,
+    source: gtk::LinkButton,
     details: gtk::Button,
     attachment: gtk::Button,
     add: gtk::Button,
@@ -322,6 +342,10 @@ impl Panel {
         let back = layout::button("go-previous-symbolic", "Back (Alt+Left)", "win.back");
         let state = layout::label("", "secondary");
         state.set_hexpand(true);
+        let source = gtk::LinkButton::builder()
+            .label("Source")
+            .visible(false)
+            .build();
         let done = gtk::CheckButton::builder()
             .tooltip_text("Toggle completion (Ctrl+Shift+Enter)")
             .build();
@@ -338,6 +362,7 @@ impl Panel {
             .build();
         heading.append(&done);
         heading.append(&state);
+        heading.append(&source);
         for button in [&add, &restore, &details, &attachment] {
             heading.append(button);
         }
@@ -357,6 +382,7 @@ impl Panel {
             rows,
             menu,
             state,
+            source,
             details,
             attachment,
             add,
@@ -386,6 +412,7 @@ impl Panel {
                 Some("entry") => "Entry",
                 Some("series") => "Series",
                 Some("file") => "File",
+                Some("article") => "Article",
                 Some("highlight") => "Highlight",
                 _ => "Memo",
             }
@@ -404,6 +431,14 @@ impl Panel {
         }
         self.state.set_label(&state);
         self.state.set_tooltip_text(Some(&state));
+        let url = note["source-url"]
+            .as_str()
+            .filter(|url| url.starts_with("https://") || url.starts_with("http://"));
+        self.source.set_visible(url.is_some());
+        if let Some(url) = url {
+            self.source.set_uri(url);
+            self.source.set_tooltip_text(Some(url));
+        }
         let journal = note["kind"] == "journal";
         self.add
             .set_visible((project || journal) && !trashed && !archived);
@@ -423,7 +458,7 @@ impl Panel {
             _ => "Details",
         });
         self.details
-            .set_visible(!memo && !file && !highlight && !trashed);
+            .set_visible(!memo && !file && !highlight && note["kind"] != "article" && !trashed);
         self.attachment.set_visible((file || highlight) && !trashed);
         self.attachment.set_action_name(Some(if highlight {
             "win.open-pdf-source"
@@ -446,6 +481,9 @@ impl Panel {
         }
         menu.append(Some("Copy note link"), Some("win.link"));
         if !trashed {
+            if note["owner"].is_string() {
+                menu.append(Some("Make standalone image"), Some("win.promote-image"));
+            }
             if project && !archived {
                 menu.append(Some("New recurring task…"), Some("win.project-series"));
             }
@@ -462,42 +500,48 @@ impl Panel {
                 menu.append(Some("Make task"), Some("win.to-task"));
                 menu.append(Some("Start project"), Some("win.to-project"));
             }
-            menu.append(
-                Some(if note["inbox"] == true {
-                    "Clear Inbox flag"
-                } else {
-                    "Send to Inbox"
-                }),
-                Some("win.process"),
-            );
+            if !note["owner"].is_string() {
+                menu.append(
+                    Some(if note["inbox"] == true {
+                        "Clear Inbox flag"
+                    } else {
+                        "Send to Inbox"
+                    }),
+                    Some("win.process"),
+                );
 
-            menu.append(
-                Some(if note["suspended"] == true {
-                    "Resume spaced review"
-                } else {
-                    "Suspend spaced review"
-                }),
-                Some("win.suspend"),
-            );
-            menu.append(Some("Review history"), Some("win.history"));
+                menu.append(
+                    Some(if note["suspended"] == true {
+                        "Resume spaced review"
+                    } else {
+                        "Suspend spaced review"
+                    }),
+                    Some("win.suspend"),
+                );
+                menu.append(Some("Review history"), Some("win.history"));
+            }
             if task && note["series"].is_null() {
                 menu.append(Some("Turn into project"), Some("win.to-project"));
             }
-            menu.append(
-                Some(if note["planning"] == true {
-                    "Remove from Plan"
-                } else {
-                    "Add to Plan"
-                }),
-                Some("win.plan-note"),
-            );
-            menu.append(Some("Move to space…"), Some("win.move"));
+            if !note["owner"].is_string() {
+                menu.append(
+                    Some(if note["planning"] == true {
+                        "Remove from Plan"
+                    } else {
+                        "Add to Plan"
+                    }),
+                    Some("win.plan-note"),
+                );
+                menu.append(Some("Move to space…"), Some("win.move"));
+            }
             menu.append(Some("Make a copy"), Some("win.copy"));
-            menu.append(
-                Some(if archived { "Unarchive" } else { "Archive" }),
-                Some("win.archive"),
-            );
-            menu.append(Some("Move to Trash…"), Some("win.trash-note"));
+            if !note["owner"].is_string() {
+                menu.append(
+                    Some(if archived { "Unarchive" } else { "Archive" }),
+                    Some("win.archive"),
+                );
+                menu.append(Some("Move to Trash…"), Some("win.trash-note"));
+            }
         }
         self.menu.set_menu_model(Some(&menu));
         ui.layout.editor.set_editable(!trashed);

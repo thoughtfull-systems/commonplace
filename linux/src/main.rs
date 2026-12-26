@@ -1,6 +1,7 @@
 //! One owner per local library. GTK invokes the core directly; other clients use
 //! a private Unix socket. A server build does not link GTK.
 mod cli;
+mod clipper;
 #[cfg(feature = "gtk")]
 mod desktop;
 
@@ -58,6 +59,7 @@ fn graphical() -> bool {
 fn execute() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("firefox-host") => clipper::run(),
         Some("serve") | Some("--background") => {
             let ui = args[0] == "--background" && graphical();
             let rt = tokio::runtime::Builder::new_multi_thread()
@@ -116,7 +118,8 @@ async fn handle(
     ui: bool,
 ) -> Result<()> {
     let mut line = String::new();
-    let mut reader = tokio::io::BufReader::new((&mut stream).take(32 * 1024 * 1024));
+    // The clipper can send up to 32 MiB of images plus Base64 and article text.
+    let mut reader = tokio::io::BufReader::new((&mut stream).take(48 * 1024 * 1024 + 1));
     tokio::time::timeout(Duration::from_secs(10), reader.read_line(&mut line)).await??;
     let request: Value = serde_json::from_str(&line)?;
     let stop = request["op"] == "stop";
@@ -183,7 +186,7 @@ fn request(value: Value) -> Result<Value> {
     // local Unix socket; allow those operations to finish before timing out.
     if matches!(
         value["op"].as_str(),
-        Some("import_file" | "open_file" | "move")
+        Some("import_file" | "import_web_clip" | "open_file" | "move")
     ) {
         stream.set_read_timeout(None)?;
     } else {

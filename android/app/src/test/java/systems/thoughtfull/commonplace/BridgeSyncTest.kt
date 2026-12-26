@@ -108,6 +108,48 @@ class BridgeSyncTest {
         }
     }
 
+    @Test fun articleImagesSyncAndRenderOnDemand() = paired { phone ->
+        phone.attachmentMode(phone.status().captureSpace, "on-demand")
+        val png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        serve {
+            val message = JSONObject().put("type", "import-web-clip")
+                .put("clip", JSONObject().put("title", "Morning reading")
+                    .put("url", "https://example.org/reading")
+                    .put("authors", JSONArray().put("Alex Gray"))
+                    .put("body", JSONArray().put("Intro\n\n").put(JSONObject().put("image", 0).put("alt", "Coffee"))))
+                .put("images", JSONArray().put(JSONObject().put("data", png)))
+            val host = command("firefox-host").start()
+            val bytes = message.toString().toByteArray()
+            host.outputStream.use {
+                it.write(java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.nativeOrder()).putInt(bytes.size).array())
+                it.write(bytes)
+            }
+            val reply = JSONObject(host.inputStream.readBytes().drop(4).toByteArray().decodeToString())
+            assertEquals(0, host.waitFor())
+            assertTrue(reply.toString(), reply.getBoolean("ok"))
+            val saved = reply.getJSONObject("clip")
+            val id = saved.getString("note")
+            val image = saved.getJSONArray("images").getString(0)
+            phone.call("sync")
+            await { phone.list(kind = "article").any { it.id == id } }
+            val note = phone.get(id)
+            assertFalse(note.inbox)
+            assertEquals("Alex Gray", note.article?.byline)
+            assertEquals(listOf(image), note.links)
+            assertTrue(phone.list(kind = "file").isEmpty())
+            assertEquals(id, phone.get(image).owner)
+            assertFalse(requireNotNull(phone.get(image).attachment).available)
+            val page = MarkdownHtml(phone.call("markdown", "body" to note.body))
+            val html = page.body()
+            assertTrue(html, html.contains("commonplace-image://attachment/$image"))
+            assertEquals(image, page.imageId("commonplace-image://attachment/$image"))
+            assertNull(page.imageId("https://example.org/reading"))
+            assertArrayEquals(java.util.Base64.getDecoder().decode(png), phone.openFile(image).readBytes())
+            phone.call("promote_image", "id" to image)
+            await { cli("list", "--kind", "file").getJSONArray("notes").length() == 1 }
+        }
+    }
+
     @Test fun offlineAndroidImportReplicatesToLinux() = paired { phone ->
         val space = phone.status().captureSpace
         phone.attachmentMode(space, "on-demand")

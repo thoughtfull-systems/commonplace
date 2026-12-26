@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Commonplace Web Clipper</title>
+    <style>
+      :root { color-scheme: light dark; font: 1rem/1.6 system-ui, sans-serif; }
+      body { max-width: 36rem; margin: 4rem auto; padding: 0 1.5rem; }
+      h1 { font-size: 1.5rem; }
+      button { background: light-dark(#2D3C58, #EDAF6D); color: light-dark(white, #221c16);
+        font: inherit; font-weight: 600; padding: .5rem 1rem; border-radius: .5rem; border: 0; }
+    </style>
+    <script src="options.js" defer></script>
+  </head>
+  <body>
+    <h1>Images from other sites</h1>
+    <p>Some articles load pictures from a separate site. Allow access to sites over HTTP and HTTPS
+      to save those images for offline reading. Commonplace fetches them without cookies when you
+      click the clipper button.</p>
+    <button id="access" disabled>Allow image downloads</button>
+    <p id="status" role="status"></p>
+  </body>
+</html>

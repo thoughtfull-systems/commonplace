@@ -40,6 +40,21 @@ impl Core {
         if op == "join" {
             return self.network.join(field(req, "ticket")?);
         }
+        if op == "import_web_clip" {
+            let plan = self
+                .db
+                .lock()
+                .map_err(|_| "Library unavailable")?
+                .plan_clip(req)?;
+            let imported = plan.transfer()?;
+            let response = self
+                .db
+                .lock()
+                .map_err(|_| "Library unavailable")?
+                .import_clip(imported)?;
+            self.network.wake();
+            return Ok(response);
+        }
         if op == "import_file" {
             let plan = self
                 .db
@@ -90,17 +105,33 @@ impl Core {
             if source.len() > 4 * 1024 * 1024 {
                 return Err("Markdown exceeds 4 MiB".into());
             }
+            let mut embeds = serde_json::Map::new();
             let titles = {
                 let db = self.db.lock().map_err(|_| "Library unavailable")?;
                 storage::links(source)
                     .into_iter()
                     .filter_map(|id| {
                         let note = db.note(&id).ok()?;
+                        if note["kind"] == "file"
+                            && note["trashed"] != true
+                            && note["file-mime"]
+                                .as_str()
+                                .is_some_and(|mime| mime.starts_with("image/"))
+                        {
+                            embeds.insert(
+                                id.clone(),
+                                json!({"id":id,"blob":note["blob"],
+                                "file-name":note["file-name"], "file-mime":note["file-mime"],
+                                "file-available":note["file-available"]}),
+                            );
+                        }
                         note["title"].as_str().map(|title| (id, title.to_owned()))
                     })
                     .collect()
             };
-            return markdown::preview(source, titles);
+            let mut preview = markdown::preview(source, titles)?;
+            preview["embeds"] = embeds.into();
+            return Ok(preview);
         }
         let mut db = self.db.lock().map_err(|_| "Library unavailable")?;
         if matches!(op, "list" | "queue" | "status") && db.catch_up(req)? {
@@ -151,7 +182,7 @@ impl Core {
             }
             "capture" | "edit" | "process" | "create" | "convert" | "update" | "move" | "copy"
             | "reorder" | "series" | "skip" | "journal" | "entry" | "rate" | "suspend"
-            | "triage" | "pdf_highlight" => {
+            | "triage" | "pdf_highlight" | "promote_image" => {
                 let note = db.write(op, req)?;
                 self.network.wake();
                 Ok(note)

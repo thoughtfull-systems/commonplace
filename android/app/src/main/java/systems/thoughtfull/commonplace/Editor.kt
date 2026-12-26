@@ -2,6 +2,7 @@ package systems.thoughtfull.commonplace
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -21,6 +22,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.CancellationException
@@ -50,7 +52,7 @@ fun Editor(
     var draft by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
     var baseVersion by rememberSaveable { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf(false) }
-    var previewing by rememberSaveable { mutableStateOf(false) }
+    var previewMode by rememberSaveable(id) { mutableStateOf<Boolean?>(null) }
     var wideNotes by rememberSaveable { mutableStateOf(true) }
     var phoneNotes by rememberSaveable { mutableStateOf(false) }
     var pdfNotes by rememberSaveable { mutableStateOf<Boolean?>(null) }
@@ -62,6 +64,7 @@ fun Editor(
     val action = rememberAction()
     val context = LocalContext.current
     val wide = LocalConfiguration.current.screenWidthDp >= 840
+    val readingHeight = (LocalConfiguration.current.screenHeightDp.dp - 265.dp).coerceAtLeast(280.dp)
 
     LaunchedEffect(status.generation, refresh) {
         try {
@@ -75,6 +78,7 @@ fun Editor(
                 if (draft.text != latest.body) draft = TextFieldValue(latest.body)
                 baseVersion = latest.version
             }
+            if (previewMode == null) previewMode = latest.opensInPreview
             note = latest
             error = null
             members = when (latest.kind) {
@@ -85,7 +89,7 @@ fun Editor(
             }
             if (latest.kind == "series") preview = library.preview(id = id)
             backlinks = library.list(backlinks = id)
-            val refs = latest.links + listOfNotNull(latest.project, latest.blocker, latest.journal, latest.series) + members.mapNotNull { it.blocker }
+            val refs = latest.links + listOfNotNull(latest.owner, latest.project, latest.blocker, latest.journal, latest.series) + members.mapNotNull { it.blocker }
             related = library.resolve(refs)
         } catch (e: CancellationException) {
             throw e
@@ -129,12 +133,13 @@ fun Editor(
     BackHandler { close() }
 
     val current = note
+    val previewing = previewMode == true
     val fileView = current?.attachment != null && !current.trashed
     val pdf = current?.attachment?.isPdf == true
     val notesVisible = if (pdf) pdfNotes == true else if (wide) wideNotes else phoneNotes
     ClassicChrome {
         TextButton(onClick = ::close, enabled = !action.busy) {
-            Text(if (current?.kind == "memo" || current?.attachment != null) "‹  Memos" else "‹  Back")
+            Text(if (current?.kind == "memo" || current?.article != null || current?.attachment != null) "‹  Memos" else "‹  Back")
         }
         Spacer(Modifier.weight(1f))
         if (fileView) TextButton(enabled = !action.busy, onClick = {
@@ -155,24 +160,31 @@ fun Editor(
                 if (current.kind == "memo" || (current.kind == "task" && current.series == null)) option("Make project") {
                     perform { note = library.convert(id, "project") }
                 }
-                option(if (current.inbox) "Process" else "Send to Inbox") {
+                if (current.owner == null) option(if (current.inbox) "Process" else "Send to Inbox") {
                     perform { library.process(id, !current.inbox); done() }
                 }
-                option(if (current.planning) "Remove from Plan" else "Add to Plan") {
+                if (current.owner == null) option(if (current.planning) "Remove from Plan" else "Add to Plan") {
                     change("planning" to !current.planning)
                 }
                 HorizontalDivider()
-                option("Review history") { dialog = "history" }
-                option(if (current.suspended) "Resume spaced review" else "Suspend spaced review") {
+                if (current.owner == null) option("Review history") { dialog = "history" }
+                if (current.owner == null) option(if (current.suspended) "Resume spaced review" else "Suspend spaced review") {
                     perform { library.weekly("suspend", "id" to id, "suspended" to !current.suspended) }
                 }
                 HorizontalDivider()
-                option("Move to space") { dialog = "move" }
+                if (current.owner != null) {
+                    option("Open article") { navigate(current.owner) }
+                    option("Make standalone image") {
+                        perform { note = library.call("promote_image", "id" to id).note() }
+                    }
+                } else option("Move to space") { dialog = "move" }
                 option(if (current.kind == "project") "Copy project and tasks" else "Make a copy") {
                     perform { open(library.copy(id).id) }
                 }
-                option(if (current.archived) "Unarchive" else "Archive") { change("archived" to !current.archived) }
-                option("Move to Trash") { dialog = "trash" }
+                if (current.owner == null) {
+                    option(if (current.archived) "Unarchive" else "Archive") { change("archived" to !current.archived) }
+                    option("Move to Trash") { dialog = "trash" }
+                }
             }
         }
     }
@@ -211,6 +223,21 @@ fun Editor(
                             TextButton(enabled = !action.busy, onClick = { dialog = "details" }) { Text("Edit details") }
                         }
                     }
+                    current.owner?.let { article ->
+                        Reference("Part of", related[article]) { navigate(article) }
+                    }
+                    current.article?.let { article ->
+                        if (article.byline.isNotBlank()) Label(article.byline, Modifier.padding(top = 6.dp))
+                        if (article.capturedAt > 0) Label("Clipped " + timestamp(article.capturedAt),
+                            Modifier.padding(top = 3.dp))
+                        if (article.url.startsWith("https://") || article.url.startsWith("http://")) {
+                            Text(article.url, Modifier.fillMaxWidth().clickable {
+                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, article.url.toUri())) }
+                                    .onFailure { error = "No browser available to open this article." }
+                            }.padding(vertical = 8.dp), style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
                     current.highlight?.let { pdf ->
                         ClassicButton("View highlight on page ${pdf.page}") { navigate(pdf.target(current.id)) }
                     }
@@ -234,15 +261,15 @@ fun Editor(
                     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ClassicSegment(listOf("Markdown", "Preview"), if (previewing) "Preview" else "Markdown") {
-                            previewing = it == "Preview"
+                            previewMode = it == "Preview"
                         }
                         Spacer(Modifier.weight(1f))
-                        if (!current.trashed) ClassicButton("Insert link") { dialog = "link" }
+                        if (!current.trashed) ClassicButton("Insert link") { previewMode = false; dialog = "link" }
                     }
                     if (previewing) {
                         MarkdownPreview(library,
-                            if (current.kind == "memo" || current.attachment != null) draft.text.substringAfter('\n', "") else draft.text,
-                            Modifier.fillMaxWidth().height(345.dp).classicPanel().padding(2.dp),
+                            current.previewSource(draft.text),
+                            Modifier.fillMaxWidth().height(if (current.opensInPreview) readingHeight else 345.dp).classicPanel().padding(2.dp),
                             open = ::navigate)
                     } else OutlinedTextField(
                         draft, { draft = continueMarkdownList(draft, it) },

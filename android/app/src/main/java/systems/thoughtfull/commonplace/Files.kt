@@ -4,6 +4,7 @@ import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
@@ -110,24 +111,30 @@ internal fun Attachment.detail(context: Context): String =
     Formatter.formatShortFileSize(context, size) + "  ·  " + if (available) "On device" else "Download needed"
 
 private suspend fun thumbnail(library: Library, id: String, limit: Int = 1024) = withContext(Dispatchers.IO) {
-    val source = library.openFile(id, localOnly = true)
+    decodedImage(library.openFile(id, localOnly = true), limit)?.asImageBitmap()
+}
+
+// WebView previews re-encode a bounded copy so a single large attachment
+// cannot demand its full raster size when displaying an article.
+internal fun decodedImage(source: File, limit: Int): Bitmap? {
     if (Build.VERSION.SDK_INT >= 28) {
         // ImageDecoder respects the camera orientation recorded by the phone.
-        return@withContext ImageDecoder.decodeBitmap(ImageDecoder.createSource(source)) { decoder, info, _ ->
+        return ImageDecoder.decodeBitmap(ImageDecoder.createSource(source)) { decoder, info, _ ->
             val size = maxOf(info.size.width, info.size.height)
             decoder.setTargetSampleSize(1 + (size - 1) / limit)
-        }.asImageBitmap()
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        }
     }
     val path = source.path
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeFile(path, bounds)
     val longest = maxOf(bounds.outWidth, bounds.outHeight)
-    if (longest <= 0) return@withContext null
+    if (longest <= 0) return null
     val options = BitmapFactory.Options().apply {
         inSampleSize = 1
         while (longest / inSampleSize > limit) inSampleSize *= 2
     }
-    BitmapFactory.decodeFile(path, options)?.asImageBitmap()
+    return BitmapFactory.decodeFile(path, options)
 }
 
 @Composable

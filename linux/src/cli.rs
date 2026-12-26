@@ -9,9 +9,12 @@ const HELP: &str = r#"Commonplace   ·   Offline notes, tasks, projects and jour
   commonplace                         Open the main window
   commonplace capture                 Open Quick Capture
   commonplace capture TEXT|-          Save a memo and print its URI (- reads stdin)
-  commonplace import PATH [--name NAME] [--mime TYPE] [--body TEXT]
+  commonplace import PATH [--name NAME] [--mime TYPE] [--body TEXT] [--article ID]
                                       Import a file into the default space and print its note URI
   commonplace open-file ID            Download if needed and print a local file path
+  commonplace update ID --authors JSON   Correct an article’s author list
+  commonplace promote-image ID        Turn an article image into a standalone file
+  commonplace firefox-host            Handle a Firefox native messaging request
   commonplace inbox [QUERY]           List unprocessed notes
   commonplace list [QUERY]            List all notes
   commonplace search QUERY            Find notes by word prefix
@@ -50,9 +53,9 @@ const HELP: &str = r#"Commonplace   ·   Offline notes, tasks, projects and jour
     Use - to clear an optional field. Use -- before literal text starting with --.
 
   List filters
-    --kind memo|task|project|series|journal|entry|file|highlight    --space ID
+    --kind memo|article|task|project|series|journal|entry|file|highlight    --space ID
     --project ID    --series ID    --journal ID    --backlinks ID    --linked-from ID
-    --today YYYY-MM-DD    --view all|inbox|execute|plan|review|trash
+    --today YYYY-MM-DD    --view all|inbox|execute|plan|review|trash    --include-owned
 
   commonplace series TEXT|- RULE      Create a recurring task series
   commonplace series --id ID RULE     Edit the rule for future tasks
@@ -137,7 +140,7 @@ fn options(req: &mut Value, args: &[String], allowed: &[&str]) -> Result<Vec<Str
         if req.get(key).is_some() {
             return Err(format!("Already specified: {arg}").into());
         }
-        if key == "include-dated" {
+        if matches!(key, "include-dated" | "include-owned") {
             req[key] = json!(true);
             continue;
         }
@@ -150,7 +153,8 @@ fn options(req: &mut Value, args: &[String], allowed: &[&str]) -> Result<Vec<Str
             ("status", _) => return Err("Expected active, someday or maybe".into()),
             (
                 "kind",
-                "memo" | "task" | "project" | "entry" | "series" | "journal" | "file" | "highlight",
+                "memo" | "article" | "task" | "project" | "entry" | "series" | "journal" | "file"
+                | "highlight",
             ) => {
                 json!(value)
             }
@@ -166,13 +170,13 @@ fn options(req: &mut Value, args: &[String], allowed: &[&str]) -> Result<Vec<Str
                 "-",
             ) => Value::Null,
             (
-                "id" | "project" | "blocked-by" | "backlinks" | "linked-from" | "series"
-                | "journal",
+                "id" | "article" | "project" | "blocked-by" | "backlinks" | "linked-from"
+                | "series" | "journal",
                 _,
             ) => json!(note(value)),
             ("every" | "count", _) => json!(value.parse::<u32>()?),
             ("scheduled-offset" | "due-offset", _) => json!(value.parse::<i32>()?),
-            ("questions" | "prompts" | "answers", _) => serde_json::from_str(value)
+            ("questions" | "prompts" | "answers" | "authors", _) => serde_json::from_str(value)
                 .map_err(|err| format!("{arg} needs valid JSON: {err}"))?,
             _ => json!(value),
         };
@@ -202,6 +206,7 @@ fn change(cmd: &str, args: &[String]) -> Result<Value> {
         &mut req,
         fields.as_slice(),
         &[
+            "authors",
             "project",
             "scheduled-on",
             "due-on",
@@ -243,6 +248,7 @@ fn listing(cmd: &str, args: &[String]) -> Result<Value> {
             "project",
             "backlinks",
             "linked-from",
+            "include-owned",
             "series",
             "journal",
         ],
@@ -353,9 +359,12 @@ pub fn run(mut args: Vec<String>) -> Result<()> {
         "capture" => json!({"op":"capture","body":input(&args)?}),
         "import" => {
             let mut req = json!({"op":"import_file"});
-            let paths = options(&mut req, &args, &["name", "mime", "body"])?;
+            let paths = options(&mut req, &args, &["name", "mime", "body", "article"])?;
             if paths.len() != 1 {
-                return Err("Use import PATH [--name NAME] [--mime TYPE] [--body TEXT]".into());
+                return Err(
+                    "Use import PATH [--name NAME] [--mime TYPE] [--body TEXT] [--article ID]"
+                        .into(),
+                );
             }
             let path = std::path::absolute(&paths[0])?;
             req["path"] = json!(
@@ -365,6 +374,7 @@ pub fn run(mut args: Vec<String>) -> Result<()> {
             req
         }
         "open-file" if args.len() == 1 => json!({"op":"open_file","id":note(&first)}),
+        "promote-image" if args.len() == 1 => json!({"op":"promote_image","id":note(&first)}),
         "list" | "inbox" | "search" | "execute" | "plan" | "review" | "backlinks" => {
             listing(&cmd, &args)?
         }
@@ -491,7 +501,7 @@ pub fn run(mut args: Vec<String>) -> Result<()> {
     match op.as_str() {
         "capture" | "import_file" | "edit" | "process" | "create" | "convert" | "update"
         | "move" | "copy" | "reorder" | "skip" | "series" | "journal" | "entry" | "rate"
-        | "suspend" => {
+        | "suspend" | "promote_image" => {
             print_change(&reply, false)?;
         }
         "get" if cmd == "links" => {

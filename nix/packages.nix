@@ -41,12 +41,41 @@ let
   gui = cached true;
   server = cached false;
 
+  clipper =
+    channel: pname:
+    pkgs.buildNpmPackage {
+      inherit pname;
+      inherit (lib.importJSON ../firefox/package.json) version;
+      env.COMMONPLACE_CLIPPER_CHANNEL = channel;
+      src = lib.fileset.toSource {
+        inherit root;
+        fileset = lib.fileset.unions [
+          ../linux/data/commonplace.svg
+          ../firefox/build.mjs
+          ../firefox/options.html
+          ../firefox/package.json
+          ../firefox/package-lock.json
+          ../firefox/tsconfig.json
+          ../firefox/src
+        ];
+      };
+      sourceRoot = "source/firefox";
+      npmDepsHash = "sha256-pxeIYHCiiJAigk8I8ucLZsl1KY+d8v1uYaQVPT+ULio=";
+      nativeBuildInputs = [ pkgs.zip ];
+      installPhase = ''
+        mkdir -p "$out"
+        touch -d '1980-01-01 UTC' dist/*
+        zip -X -j "$out/${pname}.xpi" dist/*
+      '';
+    };
+
   application =
     { desktop, production }:
     let
       args = if desktop then gui else server;
       suffix = lib.optionalString (!production) "-dev";
       command = "commonplace${suffix}";
+      host = "systems.thoughtfull.commonplace" + lib.optionalString (!production) ".dev";
       appId = "systems.thoughtfull.CommonplaceNext" + lib.optionalString (!production) ".Dev";
       launcher = pkgs.makeDesktopItem {
         name = appId;
@@ -86,6 +115,22 @@ let
               "$out/share/applications/${appId}.desktop"
             install -Dm644 linux/data/commonplace.svg \
               "$out/share/icons/hicolor/scalable/apps/${appId}.svg"
+
+            mkdir -p "$out/libexec" "$out/lib/mozilla/native-messaging-hosts"
+            cat > "$out/libexec/${host}" <<EOF
+            #!${pkgs.runtimeShell}
+            exec "$out/bin/${command}" firefox-host
+            EOF
+            chmod +x "$out/libexec/${host}"
+            cat > "$out/lib/mozilla/native-messaging-hosts/${host}.json" <<EOF
+            {
+              "name": "${host}",
+              "description": "Commonplace Web Clipper",
+              "path": "$out/libexec/${host}",
+              "type": "stdio",
+              "allowed_extensions": ["web-clipper${suffix}@commonplace.thoughtfull.systems"]
+            }
+            EOF
           '';
         meta = {
           mainProgram = command;
@@ -96,6 +141,8 @@ let
 in
 {
   packages = {
+    commonplace-web-clipper = clipper "production" "commonplace-web-clipper";
+    commonplace-web-clipper-dev = clipper "dev" "commonplace-web-clipper-dev";
     commonplace = application {
       desktop = true;
       production = true;
