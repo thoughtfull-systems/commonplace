@@ -1,4 +1,5 @@
 import Defuddle, { createMarkdownContent } from "defuddle/full";
+import { addTranscript, youtubeVideoId } from "./youtube";
 
 export interface ImageReference {
   alt: string;
@@ -11,6 +12,7 @@ export interface Capture {
   parts: (string | ImageReference)[];
   publishedOn?: string;
   title: string;
+  transcriptMissing?: boolean;
   url: string;
 }
 
@@ -127,8 +129,9 @@ function pictureFallbacks(images: ImageReference[]) {
 
 export type TabContent = Capture | { pdf: true; url: string };
 
-export function capture(): TabContent {
-  const url = httpUrl(location.href, location.href);
+export async function capture(address = location.href): Promise<TabContent> {
+  const start = location.href;
+  const url = httpUrl(address, start);
   if (!url) throw new Error("Open an HTTP or HTTPS page to clip it.");
   if (document.contentType === "application/pdf") return { pdf: true, url };
   const base = document.baseURI;
@@ -147,9 +150,21 @@ export function capture(): TabContent {
   if (document.contentType !== "text/html" && document.contentType !== "application/xhtml+xml") {
     throw new Error("Open an article in Firefox to clip it.");
   }
-  const article = new Defuddle(document, { url, includeReplies: false }).parse();
+  const videoId = youtubeVideoId(new URL(url));
+  const reader = new Defuddle(document, { url, includeReplies: false });
+  // Only videos need network extraction. Keep the page metadata and panel
+  // fallback available if the asynchronous caption request fails.
+  const article = videoId ? await reader.parseAsync().catch(() => reader.parse()) : reader.parse();
   const fragment = document.createElement("template");
   fragment.innerHTML = article.content;
+  let transcriptMissing = false;
+  if (videoId) {
+    transcriptMissing = !(await addTranscript(fragment.content, videoId));
+    // YouTube switches videos without necessarily replacing this document.
+    if (location.href !== start && youtubeVideoId(new URL(location.href)) !== videoId) {
+      throw new Error("The video changed. Click again to clip the current video.");
+    }
+  }
   for (const node of fragment.content.querySelectorAll("script, style, iframe, object, embed")) {
     node.remove();
   }
@@ -209,7 +224,9 @@ export function capture(): TabContent {
     }
   }
 
-  const markdown = createMarkdownContent(fragment.innerHTML, url).replaceAll(dollar, () => "\\$");
+  let markdown = createMarkdownContent(fragment.innerHTML, url).replaceAll(dollar, () => "\\$");
+  if (videoId && !markdown.trim()) markdown = `[Watch on YouTube](https://www.youtube.com/watch?v=${videoId})`;
+  if (transcriptMissing) markdown += "\n\nTranscript unavailable when clipped.";
   if (new TextEncoder().encode(markdown).length > 1024 * 1024) {
     throw new Error("Article text exceeds 1 MiB.");
   }
@@ -225,6 +242,7 @@ export function capture(): TabContent {
   pictureFallbacks(parts.filter((part) => typeof part !== "string"));
   return {
     authors: authorsFromPage(article.author ?? ""),
+    transcriptMissing,
     parts,
     publishedOn: calendarDate(article.published ?? ""),
     title: [...(article.title?.trim() || tabTitle || new URL(url).hostname)]

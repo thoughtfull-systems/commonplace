@@ -231,7 +231,9 @@ browser.action.onClicked.addListener(async (tab) => {
         payload = { type: "import-web-clip", ...await webPdf(tabId, capture.url, tab.title) };
       } else {
         const { body, images, missed, needsAccess } = await collect(tabId, capture);
-        if (missed) {
+        if (capture.transcriptMissing) {
+          warning = "Saved the YouTube video to Commonplace without a transcript.";
+        } else if (missed) {
           const hint = needsAccess ? " Check the clipper’s image download settings for other sites." : "";
           warning = `Saved to Commonplace with ${missed} unavailable ${missed === 1 ? "image" : "images"}.${hint}`;
         }

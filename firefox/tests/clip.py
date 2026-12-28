@@ -1,4 +1,4 @@
-"""Exercise the built extension in a disposable Firefox profile, with a local article, web and local PDFs, and native host."""
+"""Exercise the built clipper, native host and a disposable library in headless Firefox."""
 from base64 import b64decode
 import http.server
 import json
@@ -59,9 +59,79 @@ def make_pdf():
 PDF = make_pdf()
 
 
+# These fixtures run Defuddle in Firefox without sending requests to YouTube.
+VIDEOS = {
+    "watch": "https://www.youtube.com/watch?v=Fall_4-21Am&list=other&t=20",
+    "loaded": "https://m.youtube.com/watch?v=WinterTime1",
+    "short": "https://www.youtube.com/shorts/Fall_4-21Am/",
+    "missing": "https://youtu.be/Fall_4-21Am?si=share",
+}
+VIDEO = """<!doctype html><html lang="en"><head><title>Winter planting - YouTube</title>
+<meta property="og:title" content="Winter planting"><meta property="og:url" content="SOURCE">
+<script type="application/ld+json">{
+  "@type":"VideoObject","name":"Winter planting","url":"SOURCE","description":"A garden in November.",
+  "author":{"@type":"Person","name":"Alex Rowe"},"uploadDate":"2026-11-17T08:00:00Z"
+}</script></head><body>
+<ytd-video-owner-renderer><div id="channel-name"><a href="/@alex">Alex Rowe</a></div></ytd-video-owner-renderer>
+<h1>Winter planting</h1>
+ROWS
+</body></html>"""
+TRACK = """
+<script>
+var ytInitialPlayerResponse = {
+  "videoDetails":{"videoId":"Fall_4-21Am"},
+  "captions":{"playerCaptionsTracklistRenderer":{"captionTracks":[
+    {"languageCode":"en","baseUrl":"https://www.youtube.com/api/timedtext?v=Fall_4-21Am"}
+  ]}}
+};
+</script>"""
+SEGMENTS = """
+<ytd-engagement-panel-section-list-renderer visibility="ENGAGEMENT_PANEL_VISIBILITY_EXPANDED"
+    target-id="engagement-panel-searchable-transcript">
+<div id="segments-container">
+<ytd-transcript-segment-renderer><span class="segment-timestamp">0:00</span>
+<span class="segment-text">Start with germination.</span></ytd-transcript-segment-renderer>
+<ytd-transcript-segment-renderer><span class="segment-timestamp">1:02:03</span>
+<span class="segment-text">Photoperiod affects the winter harvest.</span></ytd-transcript-segment-renderer>
+</div></ytd-engagement-panel-section-list-renderer>"""
+# A newer panel appears after expanding the description and clicking its button.
+PANEL = """
+<div id="description-inline-expander"><button id="expand">More</button></div>
+<script>
+document.querySelector("#expand").onclick = () => {
+  const control = document.createElement("ytd-video-description-transcript-section-renderer");
+  const button = document.createElement("button");
+  button.textContent = "Show transcript";
+  control.append(button);
+  button.onclick = () => setTimeout(() => {
+    document.body.insertAdjacentHTML("beforeend", `
+      <ytd-engagement-panel-section-list-renderer visibility="ENGAGEMENT_PANEL_VISIBILITY_EXPANDED">
+      <transcript-segment-view-model><span class="ytwTranscriptSegmentViewModelTimestamp">2:07</span>
+      <span class="ytAttributedStringHost">Vernalization takes a cold spell.</span></transcript-segment-view-model>
+      </ytd-engagement-panel-section-list-renderer>`);
+  }, 120);
+  setTimeout(() => document.body.append(control), 120);
+}
+</script>"""
+
+
 class Article(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        case = self.path.split("/")[1]
+        if case not in VIDEOS:
+            self.send_error(404)
+            return
+        (self.server.root / (case + "-status")).write_bytes(self.rfile.read(int(self.headers["Content-Length"])))
+        self.send_response(204)
+        self.end_headers()
+
     def do_GET(self):
-        if self.path == "/download?id=20":
+        if self.path.lstrip("/") in VIDEOS:
+            case = self.path.lstrip("/")
+            rows = {"watch": TRACK, "loaded": SEGMENTS, "short": PANEL, "missing": ""}[case]
+            page = VIDEO.replace("SOURCE", VIDEOS[case]).replace("ROWS", rows)
+            mime, content = "text/html; charset=utf-8", page.encode()
+        elif self.path == "/download?id=20":
             mime, content = "application/pdf", PDF
         elif self.path == "/article":
             base = f"http://127.0.0.1:{self.server.server_port}"
@@ -114,6 +184,10 @@ def drive(profile, url, local, addon, process):
             command("WebDriver:Navigate", url=url.replace("/article", "/download?id=20#page=1"))
             wait_for(profile.parent / "pdf-second", process)
             command("WebDriver:Navigate", url=local)
+            wait_for(profile.parent / "local-second", process)
+            for case in VIDEOS:
+                command("WebDriver:Navigate", url=url.replace("/article", "/" + case))
+                wait_for(profile.parent / (case + "-status"), process)
 
 
 def wait_for(file, process):
@@ -144,13 +218,35 @@ def test(root):
     addon = root / "clipper.xpi"
     with ZipFile(addon, "w") as archive:
         for file in build.iterdir():
-            if file.name == "background.js":
+            if file.name == "content.js":
+                # Give the extractor a YouTube address while keeping browser traffic local.
+                code = file.read_text()
+                footer = "CommonplaceClip.capture();"
+                assert footer in code
+                archive.writestr(file.name, code.replace(footer, """
+const fixture = new Map(Object.entries(""" + json.dumps(VIDEOS) + """)).get(location.pathname.slice(1));
+if (fixture) globalThis.fetch = async url => {
+    if (String(url).includes('/api/timedtext')) {
+        return new Response('<transcript><text start="0">Start with germination.</text>' +
+            '<text start="3723.1">Photoperiod affects the winter harvest.</text></transcript>');
+    }
+    throw new TypeError("No external network in transcript tests");
+};
+CommonplaceClip.capture(fixture);
+"""))
+            elif file.name == "background.js":
                 code = file.read_text().replace("browser.action.onClicked.addListener", "onTestClick")
-                archive.writestr(file.name, """
+                archive.writestr(file.name, r"""
 function onTestClick(clip) {
     browser.tabs.onUpdated.addListener((id, changes, tab) => {
         if (changes.status !== 'complete' || !tab.url) return;
-        if (tab.url.endsWith('/article') || decodeURIComponent(tab.url).includes('/download?id=20') ||
+        if (/\/(watch|loaded|short|missing)$/.test(tab.url)) {
+            clip(tab).then(async () => {
+                const badge = await browser.action.getBadgeText({tabId:id});
+                const title = await browser.action.getTitle({tabId:id});
+                await fetch(tab.url + '/status', { method:'POST', body: JSON.stringify({badge,title}) });
+            });
+        } else if (tab.url.endsWith('/article') || decodeURIComponent(tab.url).includes('/download?id=20') ||
             (tab.url.startsWith('file:') && tab.url.includes('Local%20'))) clip(tab);
     });
 }
@@ -187,7 +283,8 @@ payload = json.loads(request)
 if payload["type"] == "import-local-pdf":
     kind = "local"
 else:
-    kind = "pdf" if "pdf" in payload else "article"
+    sources = {{v:k for k,v in {VIDEOS!r}.items()}}
+    kind = "pdf" if "pdf" in payload else sources.get(payload["clip"]["url"], "article")
 program = os.getenv("COMMONPLACE_CLIPPER_TEST_HOST")
 if program:
     env = dict(os.environ, COMMONPLACE_HOME=str(path / "library"))
@@ -218,6 +315,7 @@ else:
         }
     host_path.write_text(json.dumps({**registered, "path": str(host)}))
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Article) as server:
+        server.root = root
         Thread(target=server.serve_forever, daemon=True).start()
         url = f"http://127.0.0.1:{server.server_port}/article"
         with Popen([os.getenv("FIREFOX", "firefox"), "--headless", "--no-remote", "--profile", profile, "--marionette", "about:blank"],
@@ -252,9 +350,8 @@ else:
                     assert note["kind"] == "article" and note["source-url"] == url
                     assert note["body"].count("![[" + image) == 2
                     assert note["authors"] == clip["authors"] and note["published-on"] == clip["published-on"]
-                    assert len(cli("list", "--kind", "article")["notes"]) == 1 and cli("inbox")["notes"] == []
+                    assert len(cli("list", "--kind", "article")["notes"]) >= 1 and cli("inbox")["notes"] == []
                     assert Path(cli("open-file", image)["path"]).read_bytes() == b64decode(PNG)
-                wait_for(root / "pdf-second", process)
                 pdf = json.loads((root / "pdf-second").read_bytes())
                 assert pdf == json.loads((root / "pdf-first").read_bytes())
                 assert pdf["capture-id"] != request["capture-id"]
@@ -273,7 +370,6 @@ else:
                     assert not note["inbox"] and note["space"] == reply["clip"]["space"]
                     assert cli("inbox")["notes"] == []
                     assert Path(cli("open-file", key)["path"]).read_bytes() == PDF
-                wait_for(root / "local-second", process)
                 capture = json.loads((root / "local-second").read_bytes())
                 assert capture == json.loads((root / "local-first").read_bytes())
                 assert capture["capture-id"] and capture["capture-id"] != pdf["capture-id"]
@@ -288,8 +384,42 @@ else:
                     assert note["file-name"] == local.name and note["body"] == local.name
                     assert not note.get("source-url") and str(root) not in json.dumps(note)
                     assert not note["inbox"] and note["space"] == reply["clip"]["space"]
-                    assert len(cli("list")["notes"]) == 3 and cli("inbox")["notes"] == []
+                    assert len(cli("list")["notes"]) == 3 + len(VIDEOS) and cli("inbox")["notes"] == []
                     assert Path(cli("open-file", key)["path"]).read_bytes() == PDF
+                for case, address in VIDEOS.items():
+                    badge = json.loads((root / (case + "-status")).read_bytes())
+                    assert badge["badge"] in ("✓", "!"), badge
+                    message = json.loads((root / (case + "-second")).read_bytes())
+                    assert message == json.loads((root / (case + "-first")).read_bytes())
+                    clip = message["clip"]
+                    markdown = "".join(part for part in clip["body"] if isinstance(part, str))
+                    assert clip["url"] == address and clip["title"] == "Winter planting", clip
+                    assert clip["authors"] == ["Alex Rowe"] and clip["published-on"] == "2026-11-17"
+                    assert "A garden in November." in markdown
+                    if case == "missing":
+                        assert badge["badge"] == "!" and "without a transcript" in badge["title"], badge
+                        assert "Transcript unavailable" in markdown and "&t=" not in markdown
+                    else:
+                        assert badge["badge"] == "✓" and "## Transcript" in markdown, badge
+                        if case == "short":
+                            assert "[2:07](https://www.youtube.com/watch?v=Fall_4-21Am&t=127)" in markdown, markdown
+                            assert markdown.count("Vernalization takes a cold spell.") == 1
+                        else:
+                            key = "WinterTime1" if case == "loaded" else "Fall_4-21Am"
+                            watch = f"https://www.youtube.com/watch?v={key}"
+                            assert f"[0:00]({watch}&t=0)" in markdown, markdown
+                            assert f"[1:02:03]({watch}&t=3723)" in markdown, markdown
+                            assert markdown.count("Photoperiod affects the winter harvest.") == 1
+                    if binary:
+                        reply = json.loads((root / (case + "-reply")).read_bytes())
+                        assert reply["ok"], reply
+                        note = cli("get", reply["clip"]["note"])
+                        assert note["kind"] == "article" and note["source-url"] == address
+                        assert not note["inbox"] and markdown in note["body"]
+                        assert note["authors"] == clip["authors"] and note["published-on"] == clip["published-on"]
+                        if case == "short":
+                            match, = cli("search", "Vernalization")["notes"]
+                            assert match["id"] == note["id"]
             finally:
                 process.terminate()
                 if binary:

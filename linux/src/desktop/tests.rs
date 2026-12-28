@@ -193,6 +193,7 @@ fn capture_edit_process() {
     weekly_routine(&ui);
     file_notes(&ui);
     web_clip(&ui);
+    youtube_transcript(&ui);
     pdf::tests::viewer_highlight_roundtrip(&ui);
     ui.open(id.as_str());
     assert!(ui.layout.note_pane.is_visible());
@@ -208,7 +209,7 @@ fn capture_edit_process() {
     ui.capture.window.destroy();
 }
 
-fn inline_picture(ui: &Workspace) -> gtk::Picture {
+fn preview_item<T: IsA<gtk::Widget>>(ui: &Workspace, matches: impl Fn(&T) -> bool) -> T {
     assert_eq!(
         ui.layout.note_view.visible_child_name().as_deref(),
         Some("preview")
@@ -216,15 +217,44 @@ fn inline_picture(ui: &Workspace) -> gtk::Picture {
     let deadline = Instant::now() + Duration::from_secs(5);
     let context = glib::MainContext::default();
     loop {
-        if let Some(picture) = find(&ui.layout.note_preview, &|p: &gtk::Picture| {
-            p.paintable().is_some() && p.is_mapped() && p.width() > 0 && p.height() > 0
-        }) {
-            return picture;
+        if let Some(item) = find(&ui.layout.note_preview, &matches) {
+            return item;
         }
-        assert!(Instant::now() < deadline, "Missing inline picture");
+        assert!(Instant::now() < deadline, "Missing preview item");
         context.iteration(false);
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+fn inline_picture(ui: &Workspace) -> gtk::Picture {
+    preview_item(ui, |p: &gtk::Picture| {
+        p.paintable().is_some() && p.is_mapped() && p.width() > 0 && p.height() > 0
+    })
+}
+
+fn youtube_transcript(ui: &Rc<Workspace>) {
+    let jump = "https://www.youtube.com/watch?v=Fall_4-21Am&t=3723";
+    let saved = call(
+        &ui.core,
+        json!({
+            "op":"import_web_clip",
+            "clip":{
+                "title":"Winter planting", "url":"https://www.youtube.com/watch?v=Fall_4-21Am",
+                "body":[format!("## Transcript\n\n[1:02:03]({jump}) · Photoperiod affects the harvest.")]
+            },
+            "images":[]
+        }),
+    ).unwrap();
+    let result = call(&ui.core, json!({"op":"list", "query":"Photoperiod"})).unwrap();
+    assert_eq!(result["notes"][0]["id"], saved["note"]);
+    ui.open(saved["note"].as_str());
+    assert!(ui.layout.note_preview_tab.is_active());
+    let label = preview_item(ui, |label: &gtk::Label| {
+        label.text().contains("Photoperiod")
+    });
+    assert!(label.text().contains("1:02:03"));
+    let href = format!("href=\"{}\"", glib::markup_escape_text(jump));
+    assert!(label.label().contains(&href), "{}", label.label());
 }
 
 fn web_clip(ui: &Rc<Workspace>) {

@@ -2,6 +2,14 @@
 
 Click the toolbar button on a web article in Firefox on Linux. The extension uses Defuddle to extract the page and saves editable Markdown, the source URL, authors, publication date when available, and local image attachments. Commonplace opens the local library if necessary. Look in **Memos** in the Linux device’s default space. Web clips skip Inbox.
 
+## Clip a YouTube video
+
+Open a video or Short in Firefox on Linux and click the clipper. The clipper tries to read captions and may expand the description or open YouTube’s transcript panel. Leave the video open until the badge changes. Watch pages, Shorts and `youtu.be` links are supported.
+
+Find the clip in **Memos** as an editable article. Commonplace keeps the original URL, title, channel, publication date and description when available. Search for a phrase from the transcript, then open **Preview** and select a timestamp. For example, **1:02:03** opens the video at 3,723 seconds. The transcript syncs as Markdown and remains searchable offline. Playback opens YouTube and requires a connection.
+
+If the clipper can’t read timed captions, it saves the video details, marks the missing transcript in the note and shows **!** on the toolbar. Hover over the button for details. If you can see captions on YouTube, try opening **Show transcript** before clipping.
+
 ## Save a PDF
 
 Open the PDF itself in a Firefox tab on Linux and click the clipper. A **?** badge means Firefox may need permission to download it. Click again and approve access for that site. A **✓** means the file is saved. The clipper uses the document's web address even when the URL has no `.pdf` extension.
@@ -43,7 +51,7 @@ These builds produce unsigned XPIs. Use **Load Temporary Add-on** to try either 
 
 ## Reading a clip
 
-- **✓** means saved. **!** means the article was saved with some missing images. **×** means capture failed. Hover over the button to see the details.
+- **✓** means saved. **!** means the clip was saved with missing images or a missing transcript. **×** means capture failed. Hover over the button to see the details.
 - Some sites host images on a separate domain. In the extension’s preferences, choose **Allow image downloads** to let the clipper fetch those images without cookies. The clipper suggests this setting only when a download from another site fails and it lacks access to that site.
 - If a bare image filename fails, the clipper retries in the directory shared by at least two other photos from the article on the same site. If an image is unavailable or too large, its text or a link to the original stays in the article. The preview reads saved attachments through Commonplace.
 - Each clip can contain up to 1 MiB of article text and 64 images, up to 8 MiB each and 32 MiB combined. Repeated uses of an image share a single attachment.
@@ -57,4 +65,4 @@ These builds produce unsigned XPIs. Use **Load Temporary Add-on** to try either 
 COMMONPLACE_TEST_CLI="$PWD/target/debug/commonplace" npm --prefix firefox test
 ```
 
-This builds the development extension, runs a local fixture site in headless Firefox with an isolated profile, and checks the saved article, images, web PDF and local PDF in a disposable library. It drops the first native reply for each capture to check retry behavior. Omit the environment variable for the extension-only test. Set `FIREFOX` to select another Firefox executable.
+This builds the development extension, runs a local fixture site in headless Firefox with an isolated profile, and checks the saved article, images, PDFs and YouTube transcripts in a disposable library. Video fixtures cover caption tracks, loaded and delayed transcript panels, and unavailable captions without contacting YouTube. It drops the first native reply for each capture to check retry behavior. Omit the environment variable for the extension-only test. Set `FIREFOX` to select another Firefox executable.

@@ -144,6 +144,25 @@ class BridgeSyncTest {
         }
     }
 
+    @Test fun transcriptSearchAndPlaybackLinksSurviveSync() = paired { phone ->
+        val source = "https://www.youtube.com/watch?v=Fall_4-21Am&list=other"
+        val target = "https://www.youtube.com/watch?v=Fall_4-21Am&t=3723"
+        serve {
+            val message = JSONObject().put("type", "import-web-clip")
+                .put("clip", JSONObject().put("title", "Winter planting").put("url", source)
+                    .put("body", JSONArray().put("## Transcript\n\n[1:02:03]($target) · Photoperiod affects the winter harvest.")))
+                .put("images", JSONArray())
+            val id = webClip(message).getString("note")
+            phone.call("sync")
+            await { phone.list(text = "Photoperiod").any { it.id == id } }
+            val note = phone.get(id)
+            assertTrue(note.opensInPreview)
+            assertEquals(source, note.article?.url)
+            val html = MarkdownHtml(phone.call("markdown", "body" to note.body)).body()
+            assertTrue(html, html.contains("""<a href="https://www.youtube.com/watch?v=Fall_4-21Am&amp;t=3723">1:02:03</a>"""))
+        }
+    }
+
     @Test fun articleImagesSyncAndRenderOnDemand() = paired { phone ->
         phone.attachmentMode(phone.status().captureSpace, "on-demand")
         val png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
