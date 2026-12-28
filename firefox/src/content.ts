@@ -125,9 +125,12 @@ function pictureFallbacks(images: ImageReference[]) {
   }
 }
 
-export function capture(): Capture {
+export type TabContent = Capture | { pdf: true; url: string };
+
+export function capture(): TabContent {
   const url = httpUrl(location.href, location.href);
   if (!url) throw new Error("Open an HTTP or HTTPS page to clip it.");
+  if (document.contentType === "application/pdf") return { pdf: true, url };
   const base = document.baseURI;
   const tabTitle = document.title.trim();
   const currentSources = new Map<string, string>();

@@ -108,6 +108,42 @@ class BridgeSyncTest {
         }
     }
 
+    private fun webClip(message: JSONObject): JSONObject {
+        val host = command("firefox-host").start()
+        val bytes = message.toString().toByteArray()
+        host.outputStream.use {
+            it.write(java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.nativeOrder()).putInt(bytes.size).array())
+            it.write(bytes)
+        }
+        val reply = JSONObject(host.inputStream.readBytes().drop(4).toByteArray().decodeToString())
+        assertEquals(0, host.waitFor())
+        assertTrue(reply.toString(), reply.getBoolean("ok"))
+        return reply.getJSONObject("clip")
+    }
+
+    @Test fun webPdfOpensOnDemandWithItsSource() = paired { phone ->
+        phone.attachmentMode(phone.status().captureSpace, "on-demand")
+        val source = "https://example.org/download?id=40#page=2"
+        val pdf = "%PDF-1.4\n%%EOF\n".toByteArray()
+        serve {
+            val message = JSONObject().put("type", "import-web-clip")
+                .put("clip", JSONObject().put("title", "Field guide").put("url", source))
+                .put("pdf", java.util.Base64.getEncoder().encodeToString(pdf))
+            val id = webClip(message).getString("note")
+            phone.call("sync")
+            await { phone.list(kind = "file").any { it.id == id } }
+            val note = phone.get(id)
+            assertFalse(note.inbox)
+            assertFalse(note.opensInPreview)
+            val file = requireNotNull(note.attachment)
+            assertEquals(source, file.sourceUrl)
+            assertEquals("Field guide.pdf", file.name)
+            assertEquals("application/pdf", file.mime)
+            assertFalse(file.available)
+            assertArrayEquals(pdf, phone.openFile(id).readBytes())
+        }
+    }
+
     @Test fun articleImagesSyncAndRenderOnDemand() = paired { phone ->
         phone.attachmentMode(phone.status().captureSpace, "on-demand")
         val png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
@@ -118,16 +154,7 @@ class BridgeSyncTest {
                     .put("authors", JSONArray().put("Alex Gray"))
                     .put("body", JSONArray().put("Intro\n\n").put(JSONObject().put("image", 0).put("alt", "Coffee"))))
                 .put("images", JSONArray().put(JSONObject().put("data", png)))
-            val host = command("firefox-host").start()
-            val bytes = message.toString().toByteArray()
-            host.outputStream.use {
-                it.write(java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.nativeOrder()).putInt(bytes.size).array())
-                it.write(bytes)
-            }
-            val reply = JSONObject(host.inputStream.readBytes().drop(4).toByteArray().decodeToString())
-            assertEquals(0, host.waitFor())
-            assertTrue(reply.toString(), reply.getBoolean("ok"))
-            val saved = reply.getJSONObject("clip")
+            val saved = webClip(message)
             val id = saved.getString("note")
             val image = saved.getJSONArray("images").getString(0)
             phone.call("sync")

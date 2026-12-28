@@ -230,10 +230,12 @@ fun Editor(
                         if (article.byline.isNotBlank()) Label(article.byline, Modifier.padding(top = 6.dp))
                         if (article.capturedAt > 0) Label("Clipped " + timestamp(article.capturedAt),
                             Modifier.padding(top = 3.dp))
-                        if (article.url.startsWith("https://") || article.url.startsWith("http://")) {
-                            Text(article.url, Modifier.fillMaxWidth().clickable {
-                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, article.url.toUri())) }
-                                    .onFailure { error = "No browser available to open this article." }
+                    }
+                    (current.article?.url ?: current.attachment?.sourceUrl)?.let { url ->
+                        if (url.startsWith("https://") || url.startsWith("http://")) {
+                            Text(url, Modifier.fillMaxWidth().clickable {
+                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }
+                                    .onFailure { error = "No browser available to open this source." }
                             }.padding(vertical = 8.dp), style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }

@@ -42,7 +42,9 @@ data class Space(
                 (it.attachmentsSynced >= started && (it.attachmentMode != "full" || it.attachmentsComplete))) }
         )
 }
-data class Attachment(val blob: String, val name: String, val mime: String, val size: Long, val available: Boolean)
+data class Attachment(val blob: String, val name: String, val mime: String, val size: Long, val available: Boolean,
+    val sourceUrl: String? = null,
+)
 data class Article(
     val url: String, val authors: List<String>, val publishedOn: String?, val capturedAt: Long,
 ) {
@@ -105,7 +107,7 @@ internal fun JSONObject.note() = Note(
     optBoolean("suspended"), text("review-on"), text("review-date"), getLong("created"),
     if (text("kind") == "file") Attachment(
         getString("blob"), getString("file-name"), text("file-mime") ?: "application/octet-stream",
-        getLong("file-size"), optBoolean("file-available"),
+        getLong("file-size"), optBoolean("file-available"), text("source-url"),
     ) else null,
     PdfHighlight.read(this),
     if (text("kind") == "article") Article(

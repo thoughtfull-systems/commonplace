@@ -40,9 +40,11 @@ The **Memos**, **Tasks**, and **Journals** tabs each take up the full window. Op
 - **Tasks** opens in **Do** for available work. Open **Plan** to clarify projects without a next action or notes you’ve queued for planning. Use **All tasks** for browsing and **Series** for recurrence templates.
 - **Journals** opens the combined entry timeline. Narrow it by journal or date, open the journal list to see definitions, or add a journal or entry. Both clients can chart measurements or counts for a selected journal.
 
-## Clip web articles
+## Clip articles and PDFs from Firefox
 
 Click the [Firefox Web Clipper](firefox/README.md) on Linux to save the current article and its images directly to **Memos**. Open the clip on Linux or a paired Android device to read it in Preview, follow the source link or edit the Markdown. Select an inline image to open its file note. Choose **Make standalone image** to keep it separately when you trash the article.
+
+For a web PDF, open the document in Firefox and click the same button. If the badge shows **?**, click again and allow downloads from that site. The clipper saves the PDF and its source link as one file note in the default space, outside Inbox. Open it in **Memos** on Linux or Android to read and highlight it. Web PDFs can be up to 32 MiB. For a downloaded PDF, open it in Firefox and click the clipper. The Linux host copies the file directly, keeps the filename and leaves the local path out of the synced note.
 
 ## Import and open files
 

@@ -1,9 +1,15 @@
-import { fetchAsset } from "./assets";
-import type { Capture, ImageReference } from "./content";
+import { fetchAsset, type Asset } from "./assets";
+import type { Capture, ImageReference, TabContent } from "./content";
 
 declare const COMMONPLACE_NATIVE_HOST: string;
 
 const active = new Set<number>();
+// Firefox needs a fresh toolbar gesture for a site permission request.
+const retryPdf = new Map<number, string>();
+browser.tabs.onRemoved.addListener((id) => retryPdf.delete(id));
+browser.tabs.onUpdated.addListener((id, changes) => {
+  if (changes.status === "loading") retryPdf.delete(id);
+});
 const maxImageBytes = 8 * 1024 * 1024;
 const maxImagePixels = 16 * 1024 * 1024;
 const maxImages = 64;
@@ -16,16 +22,16 @@ async function imageBytes(
   if (new URL(url).origin === origin) {
     const [injected] = await browser.scripting.executeScript<
       [string, number, number, string],
-      Promise<Uint8Array<ArrayBuffer>>
+      Promise<Asset>
     >({
       args: [url, maxBytes, timeout, origin],
       func: fetchAsset,
       target: { tabId },
     });
     if (!injected?.result) throw new Error("Image unavailable.");
-    bytes = await injected.result;
+    bytes = (await injected.result).bytes;
   } else {
-    bytes = await fetchAsset(url, maxBytes, timeout);
+    bytes = (await fetchAsset(url, maxBytes, timeout)).bytes;
   }
 
   // Check the decoded image, not the site's MIME declaration. Convert other
@@ -125,8 +131,71 @@ async function collect(tabId: number, capture: Capture) {
   return { body, images, missed, needsAccess };
 }
 
+function pdfSource(address?: string): string | undefined {
+  if (!address) return;
+  let url = new URL(address);
+  // The standalone PDF.js extension wraps the document URL in its viewer URL.
+  if (url.protocol === "moz-extension:" && url.pathname.endsWith("/web/viewer.html")) {
+    const file = url.searchParams.get("file");
+    if (!file || !URL.canParse(file)) return;
+    const document = new URL(file);
+    if (!document.hash) document.hash = url.hash;
+    url = document;
+  }
+  if (/^https?:$/.test(url.protocol) && !url.username && !url.password) return url.href;
+}
+
+function pdfAccess(url: URL) {
+  return { origins: [`${url.protocol}//${url.hostname}/*`] };
+}
+
+async function readTab(tab: browser.tabs.Tab, tabId: number): Promise<TabContent> {
+  // Firefox protects the built-in PDF viewer from content scripts. Its web
+  // address can still be read on a toolbar click, even without a .pdf suffix.
+  const [injected] = await browser.scripting.executeScript<[], TabContent>({
+    files: ["content.js"], target: { tabId },
+  }).catch(() => []);
+  if (injected?.result) return injected.result;
+  if (injected?.error) throw new Error(injected.error.message);
+  const url = pdfSource(tab.url);
+  if (!url) throw new Error("Open an article or a web PDF in Firefox.");
+  return { pdf: true, url };
+}
+
+function pdfTitle(asset: Asset, tabTitle?: string) {
+  // Download endpoints often have no filename in their URL. Prefer the
+  // server's UTF-8 filename, then a plain filename or the final URL.
+  const header = asset.disposition ?? "";
+  const encoded = /(?:^|;)\s*filename\*\s*=\s*UTF-8'[^']*'([^;]+)/i.exec(header);
+  const plain = /(?:^|;)\s*filename\s*=\s*(?:"([^"]+)"|([^;]+))/i.exec(header);
+  function decode(value: string) {
+    try { return decodeURIComponent(value); } catch { return value; }
+  }
+  const url = new URL(asset.url);
+  const filename = decode(url.pathname.split("/").pop() ?? "");
+  const name = (encoded && decode(encoded[1].trim())) || plain?.[1] || plain?.[2] ||
+    (/\.pdf$/i.test(filename) ? filename : tabTitle?.trim() || filename);
+  const title = name?.split(/[\\/]/).pop()?.replace(/[\p{Cc}\s]+/gu, " ").trim();
+  return [...(title || url.hostname)].slice(0, 1024).join("");
+}
+
+async function webPdf(tabId: number, url: string, title?: string) {
+  const source = new URL(url);
+  let asset: Asset;
+  try {
+    asset = await fetchAsset(url, maxTotalBytes, 30_000, undefined, "PDF");
+  } catch (error) {
+    if (error instanceof TypeError && !(await browser.permissions.contains(pdfAccess(source)))) {
+      retryPdf.set(tabId, url);
+      throw new Error(`Click the clipper again to allow PDF downloads from ${source.hostname}.`);
+    }
+    throw error;
+  }
+  return { clip: { url, title: pdfTitle(asset, title) }, pdf: base64(asset.bytes) };
+}
+
 async function setStatus(tabId: number, text: string, title: string, color: string) {
-  // The tab can close while the host writes the article.
+  // The tab can close while the host writes the clip.
   await Promise.allSettled([
     browser.action.setBadgeBackgroundColor({ tabId, color }),
     browser.action.setBadgeText({ tabId, text }),
@@ -139,35 +208,60 @@ browser.action.onClicked.addListener(async (tab) => {
   if (tabId === undefined || active.has(tabId)) return;
   active.add(tabId);
   try {
+    // Only the toolbar click's own tab URL can authorize a local import.
+    // Never interpret a page link or a viewer's query parameter as a file.
+    const local = tab.url?.startsWith("file:") ? new URL(tab.url) : undefined;
+    const retry = retryPdf.get(tabId);
+    retryPdf.delete(tabId);
+    if (retry && retry === pdfSource(tab.url)) {
+      const granted = await browser.permissions.request(pdfAccess(new URL(retry)));
+      if (!granted) throw new Error("Firefox needs access to this site to download its PDF.");
+    }
     await setStatus(tabId, "…", "Saving to Commonplace…", "#2D3C58");
-    const [injected] = await browser.scripting.executeScript<[], Capture>({
-      files: ["content.js"], target: { tabId },
-    });
-    if (!injected?.result) throw new Error(injected?.error?.message ?? "Open an article to clip it.");
-    const capture = injected.result;
-    const { images, body, missed, needsAccess } = await collect(tabId, capture);
-    const request = {
-      type: "import-web-clip",
-      "capture-id": crypto.randomUUID(),
-      clip: {
-        url: capture.url, title: capture.title, authors: capture.authors,
-        "published-on": capture.publishedOn, body,
-      },
-      images,
-    };
+    let payload;
+    let warning = "";
+    if (local) {
+      if (local.host || !/\.pdf$/i.test(local.pathname)) {
+        throw new Error("Open a local PDF in Firefox to clip it.");
+      }
+      payload = { type: "import-local-pdf", url: local.href };
+    } else {
+      const capture = await readTab(tab, tabId);
+      if ("pdf" in capture) {
+        payload = { type: "import-web-clip", ...await webPdf(tabId, capture.url, tab.title) };
+      } else {
+        const { body, images, missed, needsAccess } = await collect(tabId, capture);
+        if (missed) {
+          const hint = needsAccess ? " Check the clipper’s image download settings for other sites." : "";
+          warning = `Saved to Commonplace with ${missed} unavailable ${missed === 1 ? "image" : "images"}.${hint}`;
+        }
+        payload = {
+          type: "import-web-clip",
+          clip: {
+            url: capture.url, title: capture.title, authors: capture.authors,
+            "published-on": capture.publishedOn, body,
+          },
+          images,
+        };
+      }
+    }
+    const request = { "capture-id": crypto.randomUUID(), ...payload };
     // A disconnected reply may follow a successful write. Keep the capture
     // identifier stable so the host can return the original saved note.
     const send = () => browser.runtime.sendNativeMessage(COMMONPLACE_NATIVE_HOST, request);
     const reply = await send().catch(() => send());
     if (!reply?.ok) throw new Error(reply?.error || "Check the Commonplace native host.");
-    if (missed) {
-      const hint = needsAccess ? " Check the clipper’s image download settings for other sites." : "";
-      await setStatus(tabId, "!", `Saved to Commonplace with ${missed} unavailable ${missed === 1 ? "image" : "images"}.${hint}`, "#915028");
+    if (warning) {
+      await setStatus(tabId, "!", warning, "#915028");
     } else {
       await setStatus(tabId, "✓", "Saved to Commonplace.", "#257343");
     }
   } catch (error) {
-    await setStatus(tabId, "×", `Couldn't save to Commonplace. ${error}`, "#AD3030");
+    if (retryPdf.has(tabId)) {
+      await setStatus(tabId, "?", String(error), "#915028");
+    } else {
+      await setStatus(tabId, "×", `Couldn't save to Commonplace. ${error}`, "#AD3030");
+    }
   } finally {
     active.delete(tabId);
   }

@@ -1,4 +1,4 @@
-"""Exercise the built extension in a disposable Firefox profile, with a local article and host."""
+"""Exercise the built extension in a disposable Firefox profile, with a local article, web and local PDFs, and native host."""
 from base64 import b64decode
 import http.server
 import json
@@ -37,9 +37,33 @@ Bring a cup of coffee, a notebook, and a pen. Write down the questions that spri
 </article></main></body></html>"""
 
 
+def make_pdf():
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Resources <<>> >>",
+    ]
+    pdf = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for i, obj in enumerate(objects, 1):
+        offsets.append(len(pdf))
+        pdf.extend(f"{i} 0 obj\n".encode() + obj + b"\nendobj\n")
+    xref = len(pdf)
+    pdf.extend(b"xref\n0 4\n0000000000 65535 f \n")
+    for offset in offsets:
+        pdf.extend(f"{offset:010} 00000 n \n".encode())
+    pdf.extend(f"trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode())
+    return bytes(pdf)
+
+
+PDF = make_pdf()
+
+
 class Article(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path == "/article":
+        if self.path == "/download?id=20":
+            mime, content = "application/pdf", PDF
+        elif self.path == "/article":
             base = f"http://127.0.0.1:{self.server.server_port}"
             mime, content = "text/html; charset=utf-8", ARTICLE.replace("ORIGIN", base).encode()
         elif self.path == "/photos/illustration":
@@ -54,6 +78,8 @@ class Article(http.server.BaseHTTPRequestHandler):
             return
         self.send_response(200)
         self.send_header("Content-Type", mime)
+        if mime == "application/pdf":
+            self.send_header("Content-Disposition", "inline; filename=Guide.pdf; filename*=UTF-8''Field%20Guide.pdf")
         self.send_header("Content-Length", str(len(content)))
         self.end_headers()
         self.wfile.write(content)
@@ -61,7 +87,7 @@ class Article(http.server.BaseHTTPRequestHandler):
 
 # Firefox's built-in Marionette protocol permits temporary extension installation
 # without signing, WebDriver dependencies, or modifying a normal Firefox profile.
-def drive(profile, url, addon):
+def drive(profile, url, local, addon, process):
     with socket.create_connection(("127.0.0.1", int((profile / "MarionetteActivePort").read_text()))) as sock:
         sock.settimeout(45)
         with sock.makefile("rb") as stream:
@@ -84,6 +110,10 @@ def drive(profile, url, addon):
             command("WebDriver:NewSession", capabilities={})
             command("Addon:Install", path=str(addon), temporary=True)
             command("WebDriver:Navigate", url=url)
+            wait_for(profile.parent / "article-second", process)
+            command("WebDriver:Navigate", url=url.replace("/article", "/download?id=20#page=1"))
+            wait_for(profile.parent / "pdf-second", process)
+            command("WebDriver:Navigate", url=local)
 
 
 def wait_for(file, process):
@@ -108,6 +138,8 @@ def test(root):
     build = Path("dist")
     manifest = json.loads((build / "manifest.json").read_text())
     assert set(manifest["permissions"]) == {"activeTab", "nativeMessaging", "scripting"}
+    # The automatic test click needs the URL that activeTab normally supplies.
+    manifest["permissions"].append("tabs")
     manifest["host_permissions"] = ["http://127.0.0.1/*"]
     addon = root / "clipper.xpi"
     with ZipFile(addon, "w") as archive:
@@ -117,7 +149,9 @@ def test(root):
                 archive.writestr(file.name, """
 function onTestClick(clip) {
     browser.tabs.onUpdated.addListener((id, changes, tab) => {
-        if (changes.status === 'complete' && tab.url?.endsWith('/article')) clip(tab);
+        if (changes.status !== 'complete' || !tab.url) return;
+        if (tab.url.endsWith('/article') || decodeURIComponent(tab.url).includes('/download?id=20') ||
+            (tab.url.startsWith('file:') && tab.url.includes('Local%20'))) clip(tab);
     });
 }
 """ + code)
@@ -149,19 +183,24 @@ path = pathlib.Path(__file__).parent
 reader = sys.stdin.buffer
 size, = struct.unpack('=I', reader.read(4))
 request = reader.read(size)
+payload = json.loads(request)
+if payload["type"] == "import-local-pdf":
+    kind = "local"
+else:
+    kind = "pdf" if "pdf" in payload else "article"
 program = os.getenv("COMMONPLACE_CLIPPER_TEST_HOST")
 if program:
     env = dict(os.environ, COMMONPLACE_HOME=str(path / "library"))
     frame = struct.pack("=I", size) + request
     result = subprocess.check_output([program], env=env, input=frame)
-    (path / "reply").write_bytes(result[4:])
+    (path / (kind + "-reply")).write_bytes(result[4:])
 else:
     data = json.dumps({{'ok':True,'clip':{{'note':'saved','space':'default','images':['image']}}}}).encode()
     result = struct.pack('=I',len(data))+data
-if not (path / 'first').exists():
-    (path / 'first').write_bytes(request)
+if not (path / (kind + "-first")).exists():
+    (path / (kind + "-first")).write_bytes(request)
 else:
-    (path / 'second').write_bytes(request)
+    (path / (kind + "-second")).write_bytes(request)
     sys.stdout.buffer.write(result)
 """)
     host.chmod(0o700)
@@ -185,11 +224,12 @@ else:
                    env={**env, "HOME": str(root), "XDG_CONFIG_HOME": str(root / ".config")}) as process:
             try:
                 wait_for(profile / "MarionetteActivePort", process)
-                drive(profile, url, addon)
-                wait_for(root / "first", process)
-                wait_for(root / "second", process)
-                request = json.loads((root / "second").read_bytes())
-                assert request == json.loads((root / "first").read_bytes())
+                local = root / "Local #1 – 25%.PDF"
+                local.write_bytes(PDF)
+                address = local.as_uri() + "#page=1"
+                drive(profile, url, address, addon, process)
+                request = json.loads((root / "article-second").read_bytes())
+                assert request == json.loads((root / "article-first").read_bytes())
                 clip = request["clip"]
                 assert request["type"] == "import-web-clip" and request["capture-id"]
                 assert clip["title"] == "Reading in winter" and clip["url"] == url
@@ -203,7 +243,7 @@ else:
                 markdown = "".join(x for x in body if isinstance(x, str))
                 assert "/missing.png" in markdown and "/other" in markdown and r"\$10" in markdown
                 if binary:
-                    reply = json.loads((root / "reply").read_bytes())
+                    reply = json.loads((root / "article-reply").read_bytes())
                     assert reply["ok"], reply
                     note = cli("get", reply["clip"]["note"])
                     cover, book, image = reply["clip"]["images"]
@@ -212,8 +252,44 @@ else:
                     assert note["kind"] == "article" and note["source-url"] == url
                     assert note["body"].count("![[" + image) == 2
                     assert note["authors"] == clip["authors"] and note["published-on"] == clip["published-on"]
-                    assert len(cli("list")["notes"]) == 1 and cli("inbox")["notes"] == []
+                    assert len(cli("list", "--kind", "article")["notes"]) == 1 and cli("inbox")["notes"] == []
                     assert Path(cli("open-file", image)["path"]).read_bytes() == b64decode(PNG)
+                wait_for(root / "pdf-second", process)
+                pdf = json.loads((root / "pdf-second").read_bytes())
+                assert pdf == json.loads((root / "pdf-first").read_bytes())
+                assert pdf["capture-id"] != request["capture-id"]
+                source = url.replace("/article", "/download?id=20#page=1")
+                assert pdf["clip"] == {"url": source, "title": "Field Guide.pdf"}, pdf["clip"]
+                assert b64decode(pdf["pdf"]) == PDF
+                assert "images" not in pdf and "body" not in pdf["clip"]
+                if binary:
+                    reply = json.loads((root / "pdf-reply").read_bytes())
+                    assert reply["ok"], reply
+                    key = reply["clip"]["note"]
+                    note = cli("get", key)
+                    assert note["kind"] == "file" and note["file-mime"] == "application/pdf"
+                    assert note["file-name"] == "Field Guide.pdf" and note["source-url"] == source
+                    assert note["file-available"] and note["file-size"] == len(PDF)
+                    assert not note["inbox"] and note["space"] == reply["clip"]["space"]
+                    assert cli("inbox")["notes"] == []
+                    assert Path(cli("open-file", key)["path"]).read_bytes() == PDF
+                wait_for(root / "local-second", process)
+                capture = json.loads((root / "local-second").read_bytes())
+                assert capture == json.loads((root / "local-first").read_bytes())
+                assert capture["capture-id"] and capture["capture-id"] != pdf["capture-id"]
+                assert capture == {"type": "import-local-pdf", "url": address, "capture-id": capture["capture-id"]}
+                if binary:
+                    reply = json.loads((root / "local-reply").read_bytes())
+                    assert reply["ok"], reply
+                    key = reply["clip"]["note"]
+                    local.unlink()
+                    note = cli("get", key)
+                    assert note["kind"] == "file" and note["file-mime"] == "application/pdf"
+                    assert note["file-name"] == local.name and note["body"] == local.name
+                    assert not note.get("source-url") and str(root) not in json.dumps(note)
+                    assert not note["inbox"] and note["space"] == reply["clip"]["space"]
+                    assert len(cli("list")["notes"]) == 3 and cli("inbox")["notes"] == []
+                    assert Path(cli("open-file", key)["path"]).read_bytes() == PDF
             finally:
                 process.terminate()
                 if binary:

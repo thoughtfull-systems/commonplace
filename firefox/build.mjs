@@ -19,7 +19,7 @@ const manifest = {
       strict_min_version: "140.0",
     },
   },
-  description: "Save a web article and its images to your local Commonplace library.",
+  description: "Save articles with images and PDFs from the web or your computer to Commonplace.",
   icons: { 48: "icon.svg" },
   manifest_version: 3,
   name,

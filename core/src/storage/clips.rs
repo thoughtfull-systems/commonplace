@@ -1,4 +1,4 @@
-//! Firefox sends Markdown interleaved with image references. The browser never
+//! Firefox sends a PDF or Markdown with inline images. The browser never
 //! chooses local paths or note IDs. Publish every blob before the single note commit.
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -11,12 +11,13 @@ const MAX_IMAGES: usize = 64;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
-struct Article {
+struct Clip {
     url: String,
     title: String,
     #[serde(default)]
     authors: Vec<String>,
     published_on: Option<String>,
+    #[serde(default)]
     body: Vec<Part>,
 }
 
@@ -34,8 +35,9 @@ enum Part {
 pub(crate) struct ClipPlan<'a> {
     space: String,
     directory: PathBuf,
-    article: Article,
+    clip: Clip,
     images: &'a [Value],
+    pdf: Option<&'a str>,
     key: String,
 }
 
@@ -51,9 +53,10 @@ struct Asset {
 pub(crate) struct ImportedClip {
     space: String,
     key: String,
-    article: Article,
+    clip: Clip,
     body: String,
     assets: Vec<Asset>,
+    pdf: Option<Asset>,
     fingerprint: String,
 }
 
@@ -88,18 +91,85 @@ fn image_format(data: &[u8]) -> Result<(&'static str, &'static str)> {
     Ok(format)
 }
 
+fn save_blob(directory: &Path, data: &[u8]) -> Result<String> {
+    let hash = blake3::hash(data).to_hex().to_string();
+    let destination = directory.join(&hash);
+    if !attachments::available(&destination, data.len() as u64) {
+        let temp = directory.join(format!(".import-{}.tmp", id()));
+        let write = || -> Result<()> {
+            let mut file = OpenOptions::new()
+                .mode(0o600)
+                .create_new(true)
+                .write(true)
+                .open(&temp)?;
+            file.write_all(data)?;
+            file.sync_all()?;
+            attachments::publish(&temp, &destination)
+        };
+        if let Err(error) = write() {
+            let _ = fs::remove_file(&temp);
+            return Err(error);
+        }
+    }
+    Ok(hash)
+}
+
+impl Asset {
+    fn attach(&self, note: &LoroMap) -> Result<()> {
+        note.insert("blob", self.hash.as_str())?;
+        note.insert("file-mime", self.mime)?;
+        note.insert("file-name", self.name.as_str())?;
+        note.insert("file-size", self.size as i64)?;
+        Ok(())
+    }
+}
+
 impl ClipPlan<'_> {
-    // Decode and write images without holding the library mutex. Only the note
+    // Decode and write files without holding the library mutex. Only the note
     // transaction below makes these immutable objects visible to sync and search.
     pub fn transfer(mut self) -> Result<ImportedClip> {
+        if let Some(encoded) = self.pdf {
+            if encoded.len() > MAX_TOTAL.div_ceil(3) * 4 {
+                return Err("Web PDF exceeds 32 MiB".into());
+            }
+            let data = STANDARD
+                .decode(encoded)
+                .map_err(|_| "Invalid PDF encoding")?;
+            if data.len() > MAX_TOTAL {
+                return Err("Web PDF exceeds 32 MiB".into());
+            }
+            // Reject error pages (including sign-in forms) and partial downloads.
+            attachments::check_pdf(&data, &data[data.len().saturating_sub(1024)..])?;
+            let title = &self.clip.title;
+            let stem = if title.to_ascii_lowercase().ends_with(".pdf") {
+                &title[..title.len() - 4]
+            } else {
+                title
+            };
+            let mut name = attachments::safe_name(stem);
+            while name.len() > 251 {
+                name.pop();
+            }
+            name.push_str(".pdf");
+            let pdf = Asset {
+                key: self.key.clone(),
+                title: title.clone(),
+                mime: "application/pdf",
+                name,
+                hash: save_blob(&self.directory, &data)?,
+                size: data.len(),
+            };
+            let body = title.clone();
+            return self.finish(body, vec![], Some(pdf));
+        }
         let mut keys = Vec::new();
         let mut labels = vec![None; self.images.len()];
         for index in 0..self.images.len() {
             keys.push(stable_id(&format!("article/{}/image/{index}", self.key)));
         }
-        let mut body = format!("# {}\n\n", self.article.title);
+        let mut body = format!("# {}\n\n", self.clip.title);
         let mut bytes = 0;
-        for part in &self.article.body {
+        for part in &self.clip.body {
             match part {
                 Part::Markdown(text) => {
                     bytes += text.len();
@@ -136,7 +206,7 @@ impl ClipPlan<'_> {
         if labels.iter().any(Option::is_none) {
             return Err("Unused article image".into());
         }
-        self.article.body.clear();
+        self.clip.body.clear();
         let mut assets = Vec::new();
         let mut total = 0;
         for (index, image) in self.images.iter().enumerate() {
@@ -152,25 +222,7 @@ impl ClipPlan<'_> {
                 return Err("Article images exceed the size limit".into());
             }
             let (mime, extension) = image_format(&data)?;
-            let hash = blake3::hash(&data).to_hex().to_string();
-            let destination = self.directory.join(&hash);
-            if !attachments::available(&destination, data.len() as u64) {
-                let temp = self.directory.join(format!(".import-{}.tmp", id()));
-                let write = || -> Result<()> {
-                    let mut file = OpenOptions::new()
-                        .mode(0o600)
-                        .create_new(true)
-                        .write(true)
-                        .open(&temp)?;
-                    file.write_all(&data)?;
-                    file.sync_all()?;
-                    attachments::publish(&temp, &destination)
-                };
-                if let Err(error) = write() {
-                    let _ = fs::remove_file(&temp);
-                    return Err(error);
-                }
-            }
+            let hash = save_blob(&self.directory, &data)?;
             let name = format!("Image {}.{extension}", index + 1);
             let title = labels[index]
                 .take()
@@ -185,23 +237,28 @@ impl ClipPlan<'_> {
                 size: data.len(),
             });
         }
+        self.finish(body, assets, None)
+    }
+
+    fn finish(self, body: String, assets: Vec<Asset>, pdf: Option<Asset>) -> Result<ImportedClip> {
         // Retry checks use the original captured content even after Markdown edits.
         let mut digest = blake3::Hasher::new();
         digest.update(&serde_json::to_vec(&json!([
             body,
-            self.article.url,
-            self.article.authors,
-            self.article.published_on
+            self.clip.url,
+            self.clip.authors,
+            self.clip.published_on
         ]))?);
-        for asset in &assets {
+        for asset in assets.iter().chain(&pdf) {
             digest.update(asset.hash.as_bytes());
         }
         Ok(ImportedClip {
             space: self.space,
             key: self.key,
-            article: self.article,
+            clip: self.clip,
             body,
             assets,
+            pdf,
             fingerprint: digest.finalize().to_hex().to_string(),
         })
     }
@@ -209,28 +266,36 @@ impl ClipPlan<'_> {
 
 impl Store {
     pub(crate) fn plan_clip<'a>(&self, req: &'a Value) -> Result<ClipPlan<'a>> {
-        let mut article = Article::deserialize(&req["clip"])?;
-        article.title = line(&article.title);
-        if article.title.is_empty()
-            || article.title.len() > 4096
-            || article.url.len() > 8192
-            || article.url.chars().any(char::is_control)
+        let mut clip = Clip::deserialize(&req["clip"])?;
+        clip.title = line(&clip.title);
+        if clip.title.is_empty()
+            || clip.title.len() > 4096
+            || clip.url.len() > 8192
+            || clip.url.chars().any(char::is_control)
         {
-            return Err("Invalid article title or source URL".into());
+            return Err("Invalid clip title or source URL".into());
         }
-        let url = url::Url::parse(&article.url).map_err(|_| "Invalid article address")?;
+        let url = url::Url::parse(&clip.url).map_err(|_| "Invalid clip address")?;
         if !matches!(url.scheme(), "https" | "http")
             || !url.has_host()
             || !url.username().is_empty()
             || url.password().is_some()
         {
-            return Err("Choose an HTTP or HTTPS article without credentials".into());
+            return Err("Choose an HTTP or HTTPS source without credentials".into());
         }
-        validate_authors(&article.authors)?;
-        if let Some(date) = &article.published_on {
+        validate_authors(&clip.authors)?;
+        if let Some(date) = &clip.published_on {
             workflow::date(date)?;
         }
-        let images = req["images"].as_array().ok_or("Expected article images")?;
+        let pdf = req.get("pdf").map(|_| field(req, "pdf")).transpose()?;
+        let images: &[Value] = if pdf.is_some() {
+            if req.get("images").is_some() || req["clip"].get("body").is_some() {
+                return Err("Send the PDF separately from article text and images".into());
+            }
+            &[]
+        } else {
+            req["images"].as_array().ok_or("Expected article images")?
+        };
         if images.len() > MAX_IMAGES {
             return Err("Select at most 64 article images".into());
         }
@@ -251,8 +316,9 @@ impl Store {
         Ok(ClipPlan {
             space,
             directory,
-            article,
+            clip,
             images,
+            pdf,
             key,
         })
     }
@@ -261,9 +327,10 @@ impl Store {
         let ImportedClip {
             space,
             key,
-            article,
+            clip,
             body,
             assets,
+            pdf,
             fingerprint,
         } = imported;
         let image_ids: Vec<_> = assets.iter().map(|asset| &asset.key).collect();
@@ -275,14 +342,14 @@ impl Store {
             }
             return Err("This capture ID is already in use or in Trash".into());
         }
-        for asset in &assets {
+        for asset in assets.iter().chain(&pdf) {
             if self.find(&asset.key).is_ok()
                 || !attachments::available(
                     &self.attachment_path(&space, &asset.hash)?,
                     asset.size as u64,
                 )
             {
-                return Err("Article image is unavailable or its note ID is in use".into());
+                return Err("Clip attachment is unavailable or its note ID is in use".into());
             }
         }
         let mut keys = vec![key.clone()];
@@ -291,21 +358,23 @@ impl Store {
             .get_mut(&space)
             .ok_or("Unknown space")?
             .change(&keys, |doc| {
-                let parent = workflow::create_note(doc, &key, "article", &body)?;
-                parent.insert("source-url", article.url.as_str())?;
-                parent.insert("authors", LoroValue::from(json!(article.authors)))?;
+                let kind = if pdf.is_some() { "file" } else { "article" };
+                let parent = workflow::create_note(doc, &key, kind, &body)?;
+                parent.insert("source-url", clip.url.as_str())?;
+                if let Some(file) = &pdf {
+                    file.attach(&parent)?;
+                } else {
+                    parent.insert("authors", LoroValue::from(json!(clip.authors)))?;
+                }
                 parent.insert("captured-at", now())?;
                 parent.insert("capture-hash", fingerprint.as_str())?;
-                if let Some(day) = &article.published_on {
+                if let Some(day) = &clip.published_on {
                     parent.insert("published-on", day.as_str())?;
                 }
                 for asset in &assets {
                     let image = workflow::create_note(doc, &asset.key, "file", &asset.title)?;
                     image.insert("owner", key.as_str())?;
-                    image.insert("blob", asset.hash.as_str())?;
-                    image.insert("file-mime", asset.mime)?;
-                    image.insert("file-name", asset.name.as_str())?;
-                    image.insert("file-size", asset.size as i64)?;
+                    asset.attach(&image)?;
                 }
                 Ok(())
             })?;
@@ -351,6 +420,73 @@ mod tests {
             },
             "images":[{"data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}]
         })
+    }
+
+    #[test]
+    fn web_pdf_is_a_standalone_file_and_retries_preserve_edits() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut db = Store::open(tmp.path())?;
+        let bytes = b"%PDF-1.7\nexample\n%%EOF\n";
+        let source = "https://example.org/reading.pdf?edition=1#page=3";
+        let req = json!({
+            "capture-id":"37bc220a-6c36-45ef-9dcd-b9cb05d61cb8",
+            "clip":{"url":source, "title":"  Library / Notes.PDF "},
+            "pdf":STANDARD.encode(bytes),
+        });
+        let reply = db.import_clip(db.plan_clip(&req)?.transfer()?)?;
+        let key = field(&reply, "note")?;
+        let note = db.note(key)?;
+        assert_eq!(reply["images"], json!([]));
+        assert_eq!(note["space"], db.config.default);
+        assert_eq!(note["kind"], "file");
+        assert_eq!(note["file-mime"], "application/pdf");
+        assert_eq!(note["file-name"], "Library _ Notes.pdf");
+        assert_eq!(note["file-size"], bytes.len());
+        assert_eq!(note["file-available"], true);
+        assert_eq!(note["inbox"], false);
+        assert!(note["owner"].is_null());
+        assert!(note["captured-at"].as_i64().unwrap() > 0);
+        assert_eq!(note["source-url"], source);
+        assert_eq!(db.list(&json!({"query":"edition"}))?["notes"][0]["id"], key);
+        db.write("edit", &json!({"id":key,"body":"Reading\nMy notes"}))?;
+        assert_eq!(db.import_clip(db.plan_clip(&req)?.transfer()?)?, reply);
+        assert_eq!(db.note(key)?["body"], "Reading\nMy notes");
+        let mut changed = req.clone();
+        changed["pdf"] = STANDARD.encode(b"%PDF-1.7\nother\n%%EOF").into();
+        assert!(db.import_clip(db.plan_clip(&changed)?.transfer()?).is_err());
+        let highlight = db.write(
+            "pdf_highlight",
+            &json!({
+                "id":key,"blob":note["blob"],"page":1,"quote":"One",
+                "rectangles":[[100,100,500,200]]
+            }),
+        )?;
+        assert_eq!(highlight["pdf-source"], key);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_web_pdfs_never_create_notes() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let db = Store::open(tmp.path())?;
+        let mut req = json!({"clip":{"url":"https://example.org","title":"Download"}});
+        for invalid in [
+            STANDARD.encode(b"<html>Login</html>"),
+            STANDARD.encode(b"%PDF-1.4\n"),
+            "malformed".into(),
+            "A".repeat(MAX_TOTAL.div_ceil(3) * 4 + 1),
+        ] {
+            req["pdf"] = invalid.into();
+            assert!(db.plan_clip(&req)?.transfer().is_err());
+        }
+        req["pdf"] = STANDARD.encode(b"%PDF-1.7\n%%EOF").into();
+        req["images"] = json!([]);
+        assert!(db.plan_clip(&req).is_err());
+        req.as_object_mut().unwrap().remove("images");
+        req["clip"]["url"] = "file:///tmp/test.pdf".into();
+        assert!(db.plan_clip(&req).is_err());
+        assert_eq!(db.list(&json!({}))?["notes"], json!([]));
+        Ok(())
     }
 
     #[test]

@@ -55,7 +55,7 @@ impl Core {
             self.network.wake();
             return Ok(response);
         }
-        if op == "import_file" {
+        if matches!(op, "import_file" | "import_local_pdf") {
             let plan = self
                 .db
                 .lock()
@@ -68,6 +68,9 @@ impl Core {
                 .map_err(|_| "Library unavailable")?
                 .import_file(imported)?;
             self.network.wake();
+            if op == "import_local_pdf" {
+                return Ok(json!({"note":note["id"],"space":note["space"],"images":[]}));
+            }
             return Ok(note);
         }
         if op == "open_file" {

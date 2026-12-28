@@ -1,5 +1,5 @@
 //! Firefox native messaging: one length-prefixed request per toolbar click.
-//! Forward only article content, never a browser-supplied local command or path.
+//! Accept only clip data or a local PDF tab URL. Never forward arbitrary commands or paths.
 use super::{Result, request};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
@@ -16,11 +16,13 @@ fn receive(mut input: impl Read) -> Result<Value> {
     let mut bytes = vec![0; size];
     input.read_exact(&mut bytes)?;
     let mut message: Value = serde_json::from_slice(&bytes)?;
-    if message["type"] != "import-web-clip" {
-        return Err("Unsupported Firefox message".into());
-    }
-    let mut command = json!({"op":"import_web_clip"});
-    for name in ["clip", "images", "capture-id"] {
+    let (op, fields): (&str, &[&str]) = match message["type"].as_str() {
+        Some("import-web-clip") => ("import_web_clip", &["clip", "images", "pdf", "capture-id"]),
+        Some("import-local-pdf") => ("import_local_pdf", &["url", "capture-id"]),
+        _ => return Err("Unsupported Firefox message".into()),
+    };
+    let mut command = json!({"op":op});
+    for &name in fields {
         if let Some(value) = message.get_mut(name) {
             command[name] = value.take();
         }
@@ -54,7 +56,7 @@ mod tests {
     }
 
     #[test]
-    fn native_messages_whitelist_only_web_capture() {
+    fn native_messages_whitelist_only_clip_fields() {
         let bytes = frame(
             json!({"type":"import-web-clip", "op":"stop","path":"/example",
             "clip":{"title":"Title"},"images":[],"space":"other"}),
@@ -62,6 +64,15 @@ mod tests {
         assert_eq!(
             receive(&bytes[..]).unwrap(),
             json!({"op":"import_web_clip","clip":{"title":"Title"},"images":[]})
+        );
+        let local = frame(
+            json!({"type":"import-local-pdf","url":"file:///tmp/example.pdf",
+            "capture-id":"id","op":"stop","path":"/other","space":"other","body":"other","mime":"text/plain"}),
+        );
+        assert_eq!(
+            receive(&local[..]).unwrap(),
+            json!({"op":"import_local_pdf",
+            "url":"file:///tmp/example.pdf","capture-id":"id"})
         );
         assert!(receive(&bytes[..bytes.len() - 1]).is_err());
         assert!(receive(&frame(json!({"type":"import_file","path":"/example"}))[..]).is_err());

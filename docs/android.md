@@ -44,9 +44,11 @@ Production uses `systems.thoughtfull.commonplace.next` and can run alongside Com
 - **Memos → New memo** and **Tasks → New work** create notes outside Inbox in the capture default. In a project, **Add task** creates the task in the project’s space.
 - Memos autosave Markdown. Choose **Preview** for rendered formatting, list tables, math, and Mermaid. Enter continues Markdown lists, including inside a list table. If a peer changed the note while you were typing, **Save a copy in Inbox** preserves the draft. **More → Trash** opens trashed notes.
 
-## Web articles
+## Web articles and PDFs
 
 Pair the space where the [Firefox clipper](../firefox/README.md) saves articles. Open **Memos**, then tap an article to read it with inline images. Switch to **Markdown** to edit. Tap an image to open its note, then use **Actions → Make standalone image** to list it separately. With **On demand**, opening Preview requests missing pictures from a connected peer and caches them for offline reading. Use **Full copy** to sync all the pictures ahead of time.
+
+Web PDFs appear as file notes in **Memos**. Tap one to read and highlight it. The note pane links back to the source in Firefox or your default browser. With **On demand**, open the PDF while a paired device with the file is reachable to keep an offline copy.
 
 ## Files and images
 

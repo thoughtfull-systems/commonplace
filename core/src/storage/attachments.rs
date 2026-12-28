@@ -2,6 +2,7 @@
 //! Write bytes durably before publishing their note or a move destination.
 use super::*;
 use std::io::Read;
+use std::os::unix::fs::FileExt;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -45,7 +46,7 @@ pub(super) fn available(path: &Path, size: u64) -> bool {
     fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() == size)
 }
 
-fn safe_name(name: &str) -> String {
+pub(super) fn safe_name(name: &str) -> String {
     let mut result = String::new();
     for character in name.chars() {
         let character = if character.is_control() || matches!(character, '/' | '\\') {
@@ -147,7 +148,15 @@ pub(super) fn publish(temp: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn check_pdf(header: &[u8], tail: &[u8]) -> Result<()> {
+    if !header.starts_with(b"%PDF-") || !tail.windows(5).any(|w| w == b"%%EOF") {
+        return Err("Expected a complete PDF document".into());
+    }
+    Ok(())
+}
+
 pub(crate) struct ImportPlan {
+    capture: Option<String>,
     article: Option<String>,
     space: String,
     directory: PathBuf,
@@ -170,6 +179,19 @@ impl ImportPlan {
             let (hash, size) = copy_hashed(&self.source, &temp)?;
             if size > i64::MAX as u64 {
                 return Err("Attachment is too large".into());
+            }
+            if self.capture.is_some() {
+                // Check the private copy, even if the original changed during import.
+                let file = File::open(&temp)?;
+                let mut header = [0; 5];
+                let mut tail = [0; 1024];
+                let n = size.min(1024) as usize;
+                if n < 5 {
+                    return Err("Expected a PDF document".into());
+                }
+                file.read_exact_at(&mut header, 0)?;
+                file.read_exact_at(&mut tail[..n], size - n as u64)?;
+                check_pdf(&header, &tail[..n])?;
             }
             publish(&temp, &self.directory.join(&hash))?;
             Ok(ImportedFile {
@@ -393,7 +415,35 @@ impl Store {
     }
 
     pub fn plan_import(&self, req: &Value) -> Result<ImportPlan> {
-        let source = PathBuf::from(field(req, "path")?);
+        if req["op"] == "import_local_pdf" {
+            // The only input from Firefox is the active tab's file URL and a
+            // retry UUID. Never copy a browser-supplied path into the note.
+            let url = url::Url::parse(field(req, "url")?)?;
+            if url.scheme() != "file" || url.host().is_some() {
+                return Err("Open a local PDF in Firefox".into());
+            }
+            let path = url
+                .to_file_path()
+                .map_err(|_| "Invalid local PDF address")?;
+            if path.file_name().and_then(|name| name.to_str()).is_none() {
+                return Err("Choose a PDF with a UTF-8 filename".into());
+            }
+            if !path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+                || path.as_os_str().as_encoded_bytes().contains(&0)
+            {
+                return Err("Choose a local .pdf file".into());
+            }
+            let capture = uuid::Uuid::parse_str(field(req, "capture-id")?)?;
+            let mut plan = self.file_plan(path, &json!({"mime":"application/pdf"}))?;
+            plan.capture = Some(stable_id(&format!("firefox/local-pdf/{capture}")));
+            return Ok(plan);
+        }
+        self.file_plan(PathBuf::from(field(req, "path")?), req)
+    }
+
+    fn file_plan(&self, source: PathBuf, req: &Value) -> Result<ImportPlan> {
         if !source.is_absolute() {
             return Err("Use an absolute file path".into());
         }
@@ -433,6 +483,7 @@ impl Store {
             .path
             .join("blobs");
         Ok(ImportPlan {
+            capture: None,
             article: article.map(str::to_owned),
             space,
             directory,
@@ -448,7 +499,15 @@ impl Store {
         if !available(&self.attachment_path(&plan.space, &hash)?, size) {
             return Err("Imported attachment unavailable".into());
         }
-        let key = id();
+        if let Some(key) = &plan.capture
+            && let Ok(existing) = self.note(key)
+        {
+            if existing["blob"] == hash && existing["trashed"] != true {
+                return Ok(existing);
+            }
+            return Err("This capture ID is already in use or in Trash".into());
+        }
+        let key = plan.capture.unwrap_or_else(id);
         let mut keys = vec![key.clone()];
         let mut article_body = None;
         if let Some(owner) = &plan.article {
@@ -596,6 +655,69 @@ mod tests {
     fn import(db: &mut Store, source: &Path, name: &str) -> Result<Value> {
         let plan = db.plan_import(&json!({"path":source,"name":name}))?;
         db.import_file(plan.transfer()?)
+    }
+
+    #[test]
+    fn firefox_imports_local_pdf_once_without_syncing_its_path() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut db = Store::open(&tmp.path().join("library"))?;
+        let source = tmp.path().join("Local #1 – 25%.PDF");
+        let pdf = b"%PDF-1.4\nexample\n%%EOF\n";
+        fs::write(&source, pdf)?;
+        let mut url = url::Url::from_file_path(&source).unwrap();
+        url.set_fragment(Some("page=2"));
+        let req = json!({"op":"import_local_pdf", "url":url.as_str(),
+            "capture-id":"97aa13a6-a4b9-48f5-9b94-371b8d1f3e0f",
+            "path":"/ignored","name":"ignored","mime":"text/plain","article":"ignored","body":"ignored"});
+        let note = db.import_file(db.plan_import(&req)?.transfer()?)?;
+        assert_eq!(note["file-name"], "Local #1 – 25%.PDF");
+        assert_eq!(note["file-mime"], "application/pdf");
+        assert_eq!(note["body"], note["file-name"]);
+        assert_eq!(note["space"], db.config.default);
+        assert_eq!(note["inbox"], false);
+        assert!(note["source-url"].is_null());
+        assert!(!note.to_string().contains(tmp.path().to_str().unwrap()));
+        let key = field(&note, "id")?;
+        db.write("edit", &json!({"id":key, "body":"My annotations"}))?;
+        let retry = db.import_file(db.plan_import(&req)?.transfer()?)?;
+        assert_eq!(retry["body"], "My annotations");
+        assert_eq!(retry["id"], key);
+        assert_eq!(db.list(&json!({}))?["notes"].as_array().unwrap().len(), 1);
+        fs::write(&source, b"%PDF-1.7\nchanged\n%%EOF\n")?;
+        assert!(db.import_file(db.plan_import(&req)?.transfer()?).is_err());
+        fs::remove_file(source)?;
+        assert_eq!(
+            fs::read(db.attachment_path(field(&note, "space")?, field(&note, "blob")?)?)?,
+            pdf
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn firefox_rejects_nonlocal_or_incomplete_documents() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let db = Store::open(&tmp.path().join("library"))?;
+        let mut req =
+            json!({"op":"import_local_pdf","capture-id":"4b0177eb-04fb-4783-a038-9d51ce007347"});
+        for url in [
+            "file:///tmp/a.txt",
+            "file://elsewhere/shared/draft.pdf",
+            "https://example.org/doc.pdf",
+            "file:///tmp/%00.pdf",
+            "file:///tmp/%FF.pdf",
+        ] {
+            req["url"] = url.into();
+            assert!(db.plan_import(&req).is_err(), "{url}");
+        }
+        let file = tmp.path().join("test.pdf");
+        req["url"] = url::Url::from_file_path(&file).unwrap().to_string().into();
+        assert!(db.plan_import(&req)?.transfer().is_err());
+        for bytes in [b"sign in".as_slice(), b"%PDF-1.4\n", b""] {
+            fs::write(&file, bytes)?;
+            assert!(db.plan_import(&req)?.transfer().is_err());
+        }
+        assert_eq!(db.list(&json!({}))?["notes"], json!([]));
+        Ok(())
     }
 
     #[test]

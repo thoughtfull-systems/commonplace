@@ -118,7 +118,7 @@ async fn handle(
     ui: bool,
 ) -> Result<()> {
     let mut line = String::new();
-    // The clipper can send up to 32 MiB of images plus Base64 and article text.
+    // The clipper can send up to 32 MiB of PDF or image data plus Base64 and article text.
     let mut reader = tokio::io::BufReader::new((&mut stream).take(48 * 1024 * 1024 + 1));
     tokio::time::timeout(Duration::from_secs(10), reader.read_line(&mut line)).await??;
     let request: Value = serde_json::from_str(&line)?;
@@ -186,7 +186,7 @@ fn request(value: Value) -> Result<Value> {
     // local Unix socket; allow those operations to finish before timing out.
     if matches!(
         value["op"].as_str(),
-        Some("import_file" | "import_web_clip" | "open_file" | "move")
+        Some("import_file" | "import_local_pdf" | "import_web_clip" | "open_file" | "move")
     ) {
         stream.set_read_timeout(None)?;
     } else {
