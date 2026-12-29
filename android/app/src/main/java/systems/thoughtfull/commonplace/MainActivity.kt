@@ -113,6 +113,10 @@ private fun ColumnScope.LibraryScreen(library: Library, initialNote: String?, in
         }
     }
     val note = history.lastOrNull()
+    var chat by rememberSaveable { mutableStateOf(false) }
+    if (chat) ChatPanel(library, state, note?.let { noteTarget(it).id },
+        open = { chat = false; if (it != note) history = history + it },
+        close = { chat = false })
     val sessions = rememberSaveableStateHolder()
     BackHandler(enabled = !inboxReview && hub.isNotEmpty()) { hub = "" }
     BackHandler(enabled = !inboxReview && settings) { settings = false }
@@ -122,7 +126,7 @@ private fun ColumnScope.LibraryScreen(library: Library, initialNote: String?, in
         note != null -> key(note) {
             val target = noteTarget(note)
             Editor(library, target.id, state, open = { history = history + it },
-                done = { history = history.dropLast(1) }, highlight = target.highlight)
+                done = { history = history.dropLast(1) }, highlight = target.highlight, chat = { chat = true })
         }
         hub == "spaced" -> SpacedReview(library, state, null) { hub = "" }
         hub == "trash" -> {
@@ -143,8 +147,9 @@ private fun ColumnScope.LibraryScreen(library: Library, initialNote: String?, in
                 ClassicButton("Capture", icon = R.drawable.ic_add) {
                     context.startActivity(Intent(context, CaptureActivity::class.java))
                 }
-                Choice("More", listOf("Spaced review", "Trash", "Spaces & sync"), compact = true) {
+                Choice("More", listOf("Chat", "Spaced review", "Trash", "Spaces & sync"), compact = true) {
                     when (it) {
+                        "Chat" -> chat = true
                         "Spaced review" -> hub = "spaced"
                         "Trash" -> hub = "trash"
                         else -> settings = true

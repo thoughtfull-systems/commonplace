@@ -41,7 +41,7 @@ fun TextFieldValue.withLink(target: Note): TextFieldValue {
 @Composable
 fun Editor(
     library: Library, id: String, status: Status, open: (String) -> Unit, done: () -> Unit,
-    highlight: String? = null,
+    highlight: String? = null, chat: () -> Unit,
 ) {
     var note by remember { mutableStateOf<Note?>(null) }
     var members by remember { mutableStateOf(emptyList<Note>()) }
@@ -154,6 +154,7 @@ fun Editor(
                 @Composable fun option(name: String, click: () -> Unit) {
                     DropdownMenuItem(text = { Text(name) }, onClick = { menu = false; click() })
                 }
+                option("Chat") { perform { chat() } }
                 if (current.kind == "memo") option("Make task") {
                     perform { note = library.convert(id, "task") }
                 }

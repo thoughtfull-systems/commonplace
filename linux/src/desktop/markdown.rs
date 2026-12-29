@@ -106,7 +106,8 @@ impl Preview<'_> {
                     };
                     if address.starts_with("https://")
                         || address.starts_with("http://")
-                        || address.starts_with("commonplace:note/")
+                        || (self.page["titles"].is_object()
+                            && address.starts_with("commonplace:note/"))
                     {
                         for part in &mut parts[start..] {
                             if let Inline::Text(label) = part {
@@ -417,6 +418,21 @@ pub(super) fn opens_in_preview(note: &Value) -> bool {
                     body.contains(&format!("![[{id}"))
                         || body.contains(&format!("](commonplace:note/{id}"))
                 }))
+}
+
+/// Use the note preview widgets for the entire answer, including its first
+/// line. Only locally resolved source buttons can navigate to the library.
+pub(super) fn reply(ui: &Rc<Workspace>, panel: &gtk::Box, source: &str) {
+    while let Some(child) = panel.first_child() {
+        panel.remove(&child);
+    }
+    let page = commonplace_core::markdown::reply(source);
+    let preview = Preview {
+        page: &page,
+        ui,
+        images: RefCell::default(),
+    };
+    preview.blocks(panel, array(&page["blocks"]));
 }
 
 pub(super) fn render(ui: &Rc<Workspace>) {

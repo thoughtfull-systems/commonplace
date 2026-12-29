@@ -40,6 +40,10 @@ Attachment exchange uses a separate authenticated `commonplace/blob-sync/1` prot
 
 The policy belongs to each device and space. Linux and headless peers default to full replication. Android defaults to on-demand. `commonplace status` and Spaces show locally available versus referenced attachment counts, locally available attachments awaiting confirmation by a full peer, and each peer's last attachment inventory exchange. Counts represent unique referenced blobs, so copies of the same file note share a binary copy.
 
+## Chat on this device
+
+The current conversation, its title, note excerpts, web citation titles and URLs, instruction snapshot, model and allowed space IDs live in `chat.json`. The OpenAI API key lives in `openai.key`. Both files are plain text with mode 0600 at the library root. A full directory backup includes both. Pairing a device transfers neither file. Saving a chat as a memo puts the questions, answers and source links in the selected space, where they follow ordinary sync and backup rules.
+
 ## Back up and restore a Linux peer
 
 1. Use `commonplace status` to check the last exchange with each device. Sync any outstanding changes from those devices before taking a backup if possible.

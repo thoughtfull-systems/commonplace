@@ -1,6 +1,7 @@
 //! A private directory per device. Full Loro snapshots plus immutable update
 //! segments are authoritative. The in-memory FTS index can always be discarded.
 mod attachments;
+pub(crate) mod chat;
 mod clips;
 mod groups;
 mod journal;

@@ -2,7 +2,7 @@
 
 A private, local-first notebook for one person across multiple devices. Quick capture always saves a Markdown memo to Inbox in this device’s default space. Keep the memo, turn it into a task or project, or leave it for the next pass. Notes, links, and work lists are available offline.
 
-The [reboot plan](REBOOT.md) covers the design and the remaining work, including AI chat and recall cards. This build starts with an empty library and leaves the earlier apps alone.
+The [reboot plan](REBOOT.md) covers the design and the remaining work, including recall cards. This build starts with an empty library and leaves the earlier apps alone.
 
 ## Try it on Linux
 
@@ -62,6 +62,23 @@ Open a PDF note from Memos. Scroll continuously through the pages, navigate with
 - On Android, double-tap a word or press and hold, then drag over a passage and save it as a highlight. Android 15 and later, along with updated Android 12–14 devices supporting PDF text selection, can extract the quotation. Area selection works on devices or pages without selectable text. Tap a saved highlight to revisit it or copy its link.
 
 Each highlight is its own Markdown note in the PDF's space, with a link to the marked passage. Highlights appear in Memos and can be searched, edited, moved, and included in spaced review. They sync as notes without changing the PDF bytes. You can follow a highlight's **Show in PDF** link whenever the source PDF is available.
+
+## Ask about your notes and the web
+
+Open **Chat** from the main menu or the note toolbar on Linux (Ctrl+Shift+J). On Android use **More → Chat** or **Actions → Chat** in a note.
+
+1. In **Settings**, enter an OpenAI API key and choose **Test API key**. Leave the field blank to **Test saved key**. The check requests the model list without sending any notes or chat history. Choose a model from the dropdown, enable the spaces Chat can search and select **Save** to apply changes. Access starts empty. Optionally choose an ordinary note in an enabled space for instructions. Commonplace takes a snapshot of those instructions with the first question. Start a new chat to use revised instructions or change spaces.
+2. Ask for current information or say “search the web” to request a live lookup. Web search works even with all spaces disabled. If a note is open in an enabled space, Chat automatically passes its ID with the question. The assistant can request a passage when it needs context. Chat can search and read text in enabled spaces, including web clips, YouTube transcripts and PDF highlight notes. It can’t edit notes or read attachment bytes.
+3. Follow a web citation in the answer or open the page by title and domain below it. Note citations use the same numbering. Expand an excerpt, open the source note, or jump to a matching YouTube timestamp. **Stop** interrupts an answer and **Retry** repeats a failed request.
+4. The assistant suggests a two- to four-word topic label in its first answer. **Save** uses that title for an editable Markdown memo with source links in the space you choose. If an older chat or a reply has no title, Commonplace shortens the opening question locally. **New** clears the local conversation. Each device has its own conversation, settings and key.
+
+If OpenAI returns **401**, test the saved key on the affected device. You can test a replacement before saving it. A successful test confirms access to the model list. Chat also needs permission to use the Responses API and the selected model. The dropdown includes preset choices for keys with restricted access to the model list.
+
+If Chat reports `max_output_tokens`, the model used its response allowance, which includes reasoning. Selecting **Retry** on that message allows up to 32,768 output tokens per response in the next attempt with that model. This can increase the API charge. Commonplace waits for you to choose **Retry**.
+
+For web research, Chat sends a separate query to OpenAI’s hosted web search using your selected model. It instructs the assistant to omit private details from that query. The search request excludes chat history, instructions from your notes and retrieved passages. Search requires a model with web search support.
+
+Sending requires an internet connection. Commonplace sends your messages, recent conversation, instructions and retrieved passages to OpenAI. The local chat history and settings are in `chat.json` and the key is in `openai.key` in the device’s library directory. Both are private files (mode 0600), stored in plain text outside space sync. You can remove the key in Chat settings.
 
 ## Follow through on a capture
 

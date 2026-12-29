@@ -204,7 +204,7 @@ Carry over Zibaldone’s files, images, and web clipper. Save article text, imag
 
 Scroll continuously through a PDF and reopen it where I left off, including on another synced device. Let me show or hide its editable note pane and remember that choice for the document. Following a highlight’s source link opens the PDF at the marked passage whenever the document is available. A highlight can become the source for a recall card.
 
-Keep built-in AI chat alongside the current note. Try Zibaldone’s device-local session with an option to save a conversation as an editable transcript note. Let me choose which spaces the assistant can search and read. Link answers back to source notes. Keep custom instructions in an ordinary note and the model selection and credentials on each device. If chat gets editing tools, use the CLI’s check for intervening edits.
+Keep built-in AI chat alongside the current note. Try Zibaldone’s device-local session with an option to save a conversation as an editable transcript note. Let me choose which spaces the assistant can search and read. Link answers back to source notes. Follow Zibaldone’s separate web search request for current public information, even when library access is off. Show clickable citations on Linux and Android and preserve them in saved transcripts. Keep custom instructions in an ordinary note and the model selection and credentials on each device. If chat gets editing tools, use the CLI’s check for intervening edits.
 
 ## Local-first sync
 

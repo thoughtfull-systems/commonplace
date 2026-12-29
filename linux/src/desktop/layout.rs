@@ -213,6 +213,7 @@ pub(super) fn scroll(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
 
 pub(super) struct Layout {
     pub pages: gtk::Stack,
+    pub chat: adw::OverlaySplitView,
     pub inbox: gtk::Box,
     pub scope: gtk::DropDown,
     pub routines: weekly::Routines,
@@ -269,6 +270,7 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
     menu_model.append(Some("Quick capture"), Some("win.new"));
     menu_model.append(Some("New note…"), Some("win.create"));
     menu_model.append(Some("Import files…"), Some("win.import-file"));
+    menu_model.append(Some("Chat"), Some("win.chat"));
     menu_model.append(Some("Spaced review"), Some("win.spaced"));
     menu_model.append(Some("GTD review"), Some("win.review"));
     menu_model.append(Some("Journal prompts"), Some("win.prompts"));
@@ -544,6 +546,12 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
         .visible(false)
         .build();
     toolbar.pack_end(&file_notes_toggle);
+    toolbar.pack_end(
+        &gtk::Button::builder()
+            .label("Chat")
+            .action_name("win.chat")
+            .build(),
+    );
     let editor = editor("Markdown body");
     let page = gtk::Box::new(Vertical, 0);
     let doc = gtk::Box::new(Vertical, 12);
@@ -745,7 +753,16 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
     pages.add_named(&inbox, Some("inbox"));
     pages.set_visible_child_name("library");
     let toasts = adw::ToastOverlay::new();
-    toasts.set_child(Some(&pages));
+    let chat = adw::OverlaySplitView::builder()
+        .content(&pages)
+        .sidebar_position(gtk::PackType::End)
+        .pin_sidebar(true)
+        .show_sidebar(false)
+        .min_sidebar_width(312.)
+        .max_sidebar_width(480.)
+        .sidebar_width_fraction(0.36)
+        .build();
+    toasts.set_child(Some(&chat));
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title(TITLE)
@@ -756,7 +773,12 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
         .content(&toasts)
         .hide_on_close(true)
         .build();
+    let compact =
+        adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 860sp").unwrap());
+    compact.add_setter(&chat, "collapsed", Some(&true.to_value()));
+    window.add_breakpoint(compact);
     let narrow = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 640sp").unwrap());
+    narrow.add_setter(&chat, "collapsed", Some(&true.to_value()));
     narrow.add_setter(&brand, "visible", Some(&false.to_value()));
     narrow.add_setter(&find, "visible", Some(&false.to_value()));
     narrow.add_setter(&narrow_find, "visible", Some(&true.to_value()));
@@ -796,6 +818,7 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
         window,
         Layout {
             pages,
+            chat,
             inbox,
             scope,
             routines,

@@ -12,6 +12,12 @@ use markup::{Block, Inline};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+/// Chat can reparse a partial answer on every stream update. Keep this
+/// independent of the note index, attachment loading and diagram rendering.
+pub fn reply(source: &str) -> Value {
+    json!({"blocks":markup::parse(source)})
+}
+
 pub(crate) fn preview(source: &str, titles: BTreeMap<String, String>) -> Result<Value> {
     let blocks = markup::parse(source);
     let mut drawings = Drawings::default();
@@ -141,6 +147,32 @@ pub fn markdown_list_key(body: String, offset: u32, key: String) -> Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streaming_reply_keeps_first_line_citations_and_literal_code() {
+        let source = "- **A heading.** A case for *care*. [1][3]";
+        let page = reply(source);
+        let items = &page["blocks"][0]["data"]["items"];
+        let text = &items[0]["blocks"][0]["data"];
+        assert_eq!(text[0]["type"], "strong");
+        assert_eq!(text[0]["data"][0]["data"], "A heading.");
+        assert!(
+            text.as_array()
+                .unwrap()
+                .iter()
+                .any(|node| node["type"] == "emphasis")
+        );
+        // A second partial update completes the original list.
+        let page = reply(&format!(
+            "{source}\n- `**code**`\n\n![example](https://example.com/pixel.png)"
+        ));
+        let items = &page["blocks"][0]["data"]["items"];
+        assert_eq!(
+            items[1]["blocks"][0]["data"][0],
+            json!({"type":"code","data":"**code**"})
+        );
+        assert!(page.get("embeds").is_none() && page.get("titles").is_none());
+    }
 
     #[test]
     fn preview_renders_zibaldone_tables_and_drawings_and_retains_bad_sources() -> Result<()> {

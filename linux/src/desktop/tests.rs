@@ -15,7 +15,102 @@ fn capture_edit_process() {
     let core = Arc::new(Core::open(library.path()).unwrap());
     let ui = Workspace::new(&app, core.clone());
     ui.open(None);
+    wait_for_layout(ui.layout.pages.upcast_ref());
     assert!(ui.current.borrow().is_null());
+    assert_eq!(ui.chat_note_id(), None);
+    gtk::prelude::WidgetExt::activate_action(&ui.window, "win.chat", None).unwrap();
+    assert!(ui.layout.chat.shows_sidebar());
+    let sidebar = ui.layout.chat.sidebar().unwrap();
+    wait_for_layout(&sidebar);
+    let transcript = find(&sidebar, &|view: &gtk::ScrolledWindow| !view.has_frame()).unwrap();
+    assert!(
+        !transcript.is_overlay_scrolling(),
+        "The chat scrollbar needs its own gutter"
+    );
+    let draft = find(&sidebar, &|view: &gtk::ScrolledWindow| view.has_frame()).unwrap();
+    assert!(!draft.is_overlay_scrolling());
+    let answer = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    markdown::reply(&ui, &answer, "- **Coordination");
+    markdown::reply(
+        &ui,
+        &answer,
+        "- **Coordination.** Help *others* & listen. [1][3]\n- `**literal**`",
+    );
+    let passage = find(&answer, &|label: &gtk::Label| {
+        label.text().contains("Coordination")
+    })
+    .unwrap();
+    assert_eq!(
+        passage.text().as_str(),
+        "Coordination. Help others & listen. [1][3]"
+    );
+    assert!(passage.label().contains("<b>Coordination.</b>"));
+    assert!(passage.label().contains("<i>others</i>"));
+    assert!(passage.is_selectable());
+    assert!(find(&answer, &|label: &gtk::Label| label.text() == "•").is_some());
+    assert!(find(&answer, &|label: &gtk::Label| label.text() == "**literal**").is_some());
+    let url = "https://bank.example/offer";
+    markdown::reply(
+        &ui,
+        &answer,
+        r"Terms [\[2\]](<https://bank.example/offer>).",
+    );
+    let inline = find(&answer, &|label: &gtk::Label| label.text() == "Terms [2].").unwrap();
+    assert!(inline.label().contains(url));
+    let row = chat::citation(
+        &ui,
+        &json!({
+            "number":2, "title":"Checking offer", "url":url, "domain":"bank.example"
+        }),
+    );
+    assert!(find(&row, &|link: &gtk::LinkButton| link.uri() == url).is_some());
+    assert!(find(&row, &|label: &gtk::Label| label.text() == "bank.example").is_some());
+    find(&sidebar, &|b: &gtk::Button| {
+        b.label().as_deref() == Some("Set up chat…")
+    })
+    .unwrap()
+    .emit_clicked();
+    let settings = ui.window.visible_dialog().unwrap();
+    let key = find(&settings, &|_: &adw::PasswordEntryRow| true).unwrap();
+    let test = find(&settings, &|b: &gtk::Button| {
+        b.label().as_deref() == Some("Test API key")
+    })
+    .unwrap();
+    assert!(!test.is_sensitive());
+    key.set_text("invalid entry");
+    assert!(test.is_sensitive());
+    test.emit_clicked();
+    let until = Instant::now() + Duration::from_secs(3);
+    while !test.is_sensitive() && Instant::now() < until {
+        while glib::MainContext::default().iteration(false) {}
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        find(&settings, &|label: &gtk::Label| {
+            label.text().contains("without quotes or spaces")
+        })
+        .is_some()
+    );
+    key.set_text("");
+    let model = find(&settings, &|row: &adw::ComboRow| row.title() == "Model").unwrap();
+    assert!(model.model().unwrap().n_items() > 1);
+    model.set_selected(1);
+    let chosen = model
+        .selected_item()
+        .and_downcast::<gtk::StringObject>()
+        .unwrap()
+        .string();
+    settings
+        .default_widget()
+        .unwrap()
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    let state = call(&core, json!({"op":"chat_state"})).unwrap();
+    assert_eq!(state["settings"]["model"], chosen.as_str());
+    assert_eq!(state["configured"], false);
+    gtk::prelude::WidgetExt::activate_action(&ui.window, "win.chat", None).unwrap();
+    assert!(!ui.layout.chat.shows_sidebar());
 
     let work = call(&core, json!({"op":"create_space","name":"Work"})).unwrap();
     ui.refresh(true);
@@ -106,10 +201,12 @@ fn capture_edit_process() {
         Some("note")
     );
     assert_eq!(ui.current.borrow()["id"], captured["id"]);
+    assert_eq!(ui.chat_note_id().as_deref(), captured["id"].as_str());
     assert_eq!(ui.current.borrow()["inbox"], false);
     assert_eq!(ui.current.borrow()["kind"], "memo");
 
     gtk::prelude::WidgetExt::activate_action(&ui.window, "win.inbox-review", None).unwrap();
+    assert_eq!(ui.chat_note_id(), None);
     let editor = find(review, &|_: &gtk::TextView| true).unwrap();
     assert_eq!(text(&editor), "Leave in Inbox");
     editor.buffer().set_text("Save before leaving");
@@ -194,6 +291,7 @@ fn capture_edit_process() {
     file_notes(&ui);
     web_clip(&ui);
     youtube_transcript(&ui);
+    assert!(!ui.layout.chat.shows_sidebar());
     pdf::tests::viewer_highlight_roundtrip(&ui);
     ui.open(id.as_str());
     assert!(ui.layout.note_pane.is_visible());
@@ -612,6 +710,18 @@ fn follow_through(ui: &Rc<Workspace>, work: &Value, original: &Value) {
     assert_eq!(ui.current.borrow()["links"][0], *id);
 }
 
+fn wait_for_layout(widget: &gtk::Widget) {
+    let context = glib::MainContext::default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while !widget.is_mapped() || widget.width() == 0 {
+        while context.pending() {
+            context.iteration(false);
+        }
+        assert!(std::time::Instant::now() < deadline, "Widget has no layout");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 fn date_picker_accepts_selected_day() {
     let group = adw::PreferencesGroup::new();
     let row = forms::date(&group, "Due", &Value::Null);
@@ -620,17 +730,6 @@ fn date_picker_accepts_selected_day() {
         .child(&group)
         .build();
     window.present();
-    let wait_for_layout = |widget: &gtk::Widget| {
-        let context = glib::MainContext::default();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        while !widget.is_mapped() || widget.width() == 0 {
-            while context.pending() {
-                context.iteration(false);
-            }
-            assert!(std::time::Instant::now() < deadline, "Widget has no layout");
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-    };
     let button = find(&row, &|button: &gtk::MenuButton| {
         button.tooltip_text().as_deref() == Some("Pick a date")
     })

@@ -54,7 +54,7 @@ private fun escaped(text: String): String = buildString {
     })
 }
 
-private fun JSONArray?.each(block: (Int, JSONObject) -> Unit) {
+internal inline fun JSONArray?.each(block: (Int, JSONObject) -> Unit) {
     if (this != null) for (i in 0 until length()) optJSONObject(i)?.let { block(i, it) }
 }
 

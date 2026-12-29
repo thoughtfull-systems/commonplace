@@ -14,6 +14,7 @@ type Shared = Arc<Mutex<Store>>;
 pub struct Core {
     db: Shared,
     network: net::Network,
+    chat: std::sync::OnceLock<storage::chat::Chat>,
 }
 
 fn field<'a>(req: &'a Value, name: &str) -> Result<&'a str> {
@@ -26,7 +27,11 @@ impl Core {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let db = Arc::new(Mutex::new(Store::open(path.as_ref())?));
         let network = net::Network::start(db.clone())?;
-        Ok(Self { db, network })
+        Ok(Self {
+            db,
+            network,
+            chat: Default::default(),
+        })
     }
 
     pub fn call(&self, req: Value) -> Value {
@@ -39,6 +44,22 @@ impl Core {
         // Pairing may wait for a remote peer. Never wait with the local library locked.
         if op == "join" {
             return self.network.join(field(req, "ticket")?);
+        }
+        if op.starts_with("chat_") {
+            if self.chat.get().is_none() {
+                let root = self
+                    .db
+                    .lock()
+                    .map_err(|_| "Library unavailable")?
+                    .root
+                    .clone();
+                let _ = self.chat.set(storage::chat::Chat::load(&root)?);
+            }
+            let result = self.chat.get().unwrap().call(&self.db, op, req)?;
+            if op == "chat_save" {
+                self.network.wake();
+            }
+            return Ok(result);
         }
         if op == "import_web_clip" {
             let plan = self
@@ -107,6 +128,9 @@ impl Core {
             let source = field(req, "body")?;
             if source.len() > 4 * 1024 * 1024 {
                 return Err("Markdown exceeds 4 MiB".into());
+            }
+            if req["chat"] == true {
+                return Ok(markdown::reply(source));
             }
             let mut embeds = serde_json::Map::new();
             let titles = {

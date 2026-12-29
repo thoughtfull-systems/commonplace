@@ -703,8 +703,10 @@ dependencies = [
  "ratex-parser",
  "ratex-svg",
  "ratex-types",
+ "reqwest",
  "resvg",
  "rusqlite",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",
@@ -712,6 +714,7 @@ dependencies = [
  "uniffi",
  "url",
  "uuid",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -4843,6 +4846,8 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "rustls-platform-verifier",
+ "serde",
+ "serde_json",
  "sync_wrapper",
  "tokio",
  "tokio-rustls",

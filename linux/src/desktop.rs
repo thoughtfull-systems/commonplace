@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 mod capture;
 mod chart;
+mod chat;
 mod details;
 mod files;
 mod forms;
@@ -157,6 +158,7 @@ struct Workspace {
     status: RefCell<Value>,
     notes: RefCell<Vec<Value>>,
     current: RefCell<Value>,
+    conversation: RefCell<Option<Rc<chat::Panel>>>,
     save_after: Cell<Option<Instant>>,
     // True while replacing widgets' content programmatically.
     loading: Cell<bool>,
@@ -179,6 +181,7 @@ impl Workspace {
             status: RefCell::default(),
             notes: RefCell::default(),
             current: RefCell::default(),
+            conversation: RefCell::default(),
             save_after: Cell::default(),
             loading: Cell::default(),
             dirty: Cell::default(),
@@ -309,6 +312,16 @@ impl Workspace {
                 #[weak]
                 ui,
                 move || ui.process()
+            ),
+        );
+        action(
+            w,
+            "chat",
+            &["<Ctrl><Shift>j"],
+            glib::clone!(
+                #[weak]
+                ui,
+                move || chat::toggle(&ui)
             ),
         );
         action(
@@ -798,6 +811,13 @@ impl Workspace {
             self.reload(Some(id));
         }
         self.focus_editor();
+    }
+
+    fn chat_note_id(&self) -> Option<String> {
+        if self.layout.pages.visible_child_name().as_deref() != Some("note") {
+            return None;
+        }
+        self.current.borrow()["id"].as_str().map(str::to_owned)
     }
 
     fn focus_editor(&self) {
