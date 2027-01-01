@@ -453,7 +453,7 @@ fun Editor(
                 dialog = null
             }
             "link" -> NotePicker(library, status, "Insert link", id,
-                createLink = true, initialQuery = linkSource.removeSurrounding("[[", "]]").removePrefix("[["),
+                createLink = true, linkSpace = current.space, initialQuery = linkSource.removeSurrounding("[[", "]]").removePrefix("[["),
                 cancel = { dialog = null }) { target ->
                 val result = session.command(WritingKey.LINK, false, linkStart, target.id, linkSource)
                 if (result != null) {

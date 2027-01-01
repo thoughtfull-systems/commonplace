@@ -37,6 +37,7 @@ android {
         debug { applicationIdSuffix = ".dev" }
     }
     buildFeatures { compose = true }
+    sourceSets["test"].resources.srcDir("../../core/tests/fixtures")
     sourceSets["main"].apply {
         java.srcDir(generated.map { it.dir("kotlin") })
         jniLibs.srcDir(generated.map { it.dir("jniLibs") })

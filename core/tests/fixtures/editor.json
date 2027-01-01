@@ -1,0 +1,21 @@
+[
+  {"key":"ENTER","before":"9. |first\n10. second","after":"9. \n10. |first\n11. second"},
+  {"key":"ENTER","before":"> café|","after":"> café\n\n|"},
+  {"key":"CONTINUE","before":"> > te|xt","after":"> > te\n> > |xt"},
+  {"key":"ENTER","before":"- > text|","after":"- > text\n  \n  |"},
+  {"key":"ENTER","before":"~~~\n  code|\n~~~","after":"~~~\n  code\n  |\n~~~"},
+  {"key":"ENTER","before":"- [x] Formula\n  $$\n  f=h(x)|\n  f=h(x)\n  $$\n- [x] Next","after":"- [x] Formula\n  $$\n  f=h(x)\n  |\n  f=h(x)\n  $$\n- [x] Next"},
+  {"key":"MOVE_UP","before":"intro\n1. one\n5. tw|o\n8. three","after":"intro\n1. tw|o\n2. one\n3. three"},
+  {"key":"MOVE_DOWN","before":"8. first\n9. |second\n   continuation|\n99. third","after":"8. first\n9. third\n10. |second\n    continuation|"},
+  {"key":"MOVE_DOWN","before":"- |one|\n  - child\n- two","after":"- two\n- |one|\n  - child","reverse":true},
+  {"key":"INDENT","before":"> - one\n> - two|\n>   more","after":"> - one\n>   - two|\n>     more"},
+  {"key":"OUTDENT","before":"~~~table\n- - alpha\n  - |beta|\n~~~\nend","after":"~~~table\n- - alpha\n- |beta|\n~~~\nend"},
+  {"key":"TYPE","text":">","before":"|café\n\nmore|","after":"|> café\n> \n> more|"},
+  {"key":"TYPE","text":"*","before":"|🌱 tea|","after":"*|🌱 tea|*"},
+  {"key":"BACKSPACE","before":"ae\u0301|!","after":"a|!"},
+  {"key":"DELETE_WORD_LEFT","before":"one two, |three","after":"one |three"},
+  {"key":"DELETE_WORD_RIGHT","before":"one |three","after":"one |"},
+  {"key":"ENTER","before":"a **bold** c|","after":"a **bold** c\n|","visible":"a bold c"},
+  {"key":"ENTER","before":"a ***both*** c|","after":"a ***both*** c\n|","visible":"a both c"},
+  {"key":"ENTER","before":"**α** 🌱 |","after":"**α** 🌱 \n|","visible":"α 🌱 "}
+]

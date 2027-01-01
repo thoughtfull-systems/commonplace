@@ -112,7 +112,7 @@ impl Store {
             }
         }
         let mut space = if creating {
-            self.config.default.clone()
+            optional(req, "space")?.map_or_else(|| self.config.default.clone(), str::to_owned)
         } else {
             field(&old, "space")?.to_owned()
         };
@@ -193,7 +193,7 @@ impl Store {
                     "op" | "id" | "today" | "planning" | "archived" | "trashed"
                 ) || (name == "comment" && old["series"].is_string() && req["completed"] == true)
                     || (kind == "article" && name == "authors" && op == "update")
-                    || (creating && name == "body")
+                    || (creating && (name == "body" || (name == "space" && kind == "memo")))
                     || (op != "update" && name == "kind")
                     || (matches!(kind, "task" | "project") && WORK_FIELDS.contains(&name.as_str()));
             if !allowed {
@@ -476,6 +476,31 @@ fn set_group_flag(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_target_can_be_created_in_the_current_notes_space() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut db = Store::open(dir.path())?;
+        let other = db.create_space("Research")?;
+        let target = db.write(
+            "create",
+            &json!({"kind":"memo","body":"# New topic","space":other["id"]}),
+        )?;
+        assert_eq!(target["space"], other["id"]);
+        assert_eq!(target["title"], "New topic");
+        assert!(
+            db.write(
+                "create",
+                &json!({"kind":"memo","body":"Missing","space":"missing"})
+            )
+            .is_err()
+        );
+        assert_ne!(
+            db.write("create", &json!({"kind":"memo","body":"Another note"}))?["space"],
+            other["id"]
+        );
+        Ok(())
+    }
 
     #[test]
     fn inbox_review_preserves_drafts_and_note_identity() -> Result<()> {

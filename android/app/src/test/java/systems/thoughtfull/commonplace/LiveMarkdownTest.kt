@@ -12,8 +12,120 @@ import systems.thoughtfull.commonplace.core.SpellingMark
 import systems.thoughtfull.commonplace.core.spellingChoices
 import systems.thoughtfull.commonplace.core.spellingMarks
 import org.junit.Test
+import org.json.JSONArray
 
 class LiveMarkdownTest {
+    @Test fun plainTaskTitlesMatchProjectHeadingsWithoutEditingTheBody() {
+        fun size(source: String, work: Boolean): Float {
+            WritingSession(source).use { editor ->
+                val view = editor.show(source.length, source.length, true)
+                val shown = view.render(source, lightColorScheme(), workTitle = work) { 0f }.text
+                assertEquals("Same title\nNotes", shown.text)
+                val title = shown.spanStyles.lastOrNull { it.start == 0 && it.end == "Same title".length }
+                assertFalse(shown.spanStyles.any { it.end > "Same title".length && it.item.fontSize.value > 1f })
+                assertNull(editor.command(WritingKey.UNDO, false, -1, "", ""))
+                return title?.item?.fontSize?.value ?: 1f
+            }
+        }
+        val plain = "Same title\nNotes"
+        val task = size(plain, true)
+        assertEquals(size("# $plain", false), task, 0.01f)
+        assertTrue(task > size(plain, false))
+    }
+
+    @Test fun sharedZibaldoneEditsPreserveTextSelectionProjectionAndHistory() {
+        val data = javaClass.getResourceAsStream("/editor.json")!!.bufferedReader().use { it.readText() }
+        val fixtures = JSONArray(data)
+        repeat(fixtures.length()) { index ->
+            val example = fixtures.getJSONObject(index)
+            fun field(name: String): TextFieldValue {
+                val marked = example.getString(name)
+                val start = marked.indexOf('|')
+                val end = marked.lastIndexOf('|').let { if (it == start) start else it - 1 }
+                val selection = if (example.optBoolean("reverse")) TextRange(end, start) else TextRange(start, end)
+                return TextFieldValue(marked.replace("|", ""), selection)
+            }
+            val before = field("before")
+            val after = field("after")
+            WritingSession(before.text).use { draft ->
+                val view = draft.show(before.selection.start, before.selection.end, true)
+                if (example.has("visible")) {
+                    val shown = view.render(before.text, lightColorScheme()) { 0f }
+                    assertEquals(example.toString(), example.getString("visible"), shown.text.text)
+                }
+                fun command(key: WritingKey) = draft.command(key, false, -1, "", "")!!.field()
+                val key = example.getString("key")
+                val edit = if (key == "TYPE") draft.input(before.selection.min, before.selection.max,
+                    example.getString("text"), true).field() else command(WritingKey.valueOf(key))
+                assertEquals(example.toString(), after, edit)
+                assertEquals(example.toString(), before, command(WritingKey.UNDO))
+                assertEquals(example.toString(), after, command(WritingKey.REDO))
+            }
+        }
+    }
+
+    @Test fun draggingToAnEmphasisBoundaryIncludesOnlyTheHiddenDelimiters() {
+        val source = "🌱 some **task** end"
+        val word = source.indexOf("task")
+        WritingSession(source).use { editor ->
+            editor.show(0, 0, true)
+            val end = editor.dragSelection(0, word + 4)!!
+            assertEquals(TextRange(0, word + 6), end.field().selection)
+            editor.show(source.length, source.length, true)
+            val start = editor.dragSelection(source.length, word)!!
+            assertEquals(TextRange(source.length, word - 2), start.field().selection)
+            editor.show(word, word, true)
+            assertNull(editor.dragSelection(0, word + 4))
+        }
+    }
+
+    // Zibaldone core editor examples. Exercise the actual session, including
+    // conversion between UTF-16 offsets in Compose and byte positions in Rust.
+    @Test fun movingAcrossHiddenSyntaxRevealsItOneCharacterAtATime() {
+        fun move(marked: String, key: WritingKey): String {
+            val at = marked.indexOf('|')
+            val body = marked.replace("|", "")
+            WritingSession(body).use { session ->
+                session.show(at, at, true)
+                val moved = session.command(key, false, -1, "", "")!!
+                return body.take(moved.head) + "|" + body.drop(moved.head)
+            }
+        }
+        assertEquals("a **bold|** c", move("a **bold** |c", WritingKey.LEFT))
+        assertEquals("a ***|both*** c", move("a| ***both*** c", WritingKey.RIGHT))
+        assertEquals("a *|*bold** c", move("a **|bold** c", WritingKey.LEFT))
+        val link = "[the site](http://example.com/page)"
+        val prior = move("📌 $link now|", WritingKey.WORD_LEFT)
+        assertEquals("📌 $link |now", prior)
+        assertEquals("📌 [the site|](http://example.com/page) now", move(prior, WritingKey.WORD_LEFT))
+    }
+
+    @Test fun wordDeletionAndDirectedSelectionMatchTheLinuxEditor() {
+        WritingSession("one two, three").use { session ->
+            session.show(9, 9, true)
+            fun run(key: WritingKey, shift: Boolean = false) = session.command(key, shift, -1, "", "")!!.field()
+            assertEquals("one three", run(WritingKey.DELETE_WORD_LEFT).text)
+            assertEquals("one ", run(WritingKey.DELETE_WORD_RIGHT).text)
+            assertEquals("one three", run(WritingKey.UNDO).text)
+            assertEquals(TextRange(9), run(WritingKey.UNDO).selection)
+            assertEquals(TextRange(9, 0), run(WritingKey.START, true).selection)
+            assertEquals(TextRange(9, 14), run(WritingKey.END, true).selection)
+        }
+    }
+
+    @Test fun verticalMotionKeepsTheColumnThroughShortLines() {
+        WritingSession("📌 hello\nx\n12345678").use { session ->
+            session.show(7, 7, true)
+            val short = session.verticalMove(10, 65.0, true)
+            session.show(short.anchor, short.head, true)
+            assertEquals(65.0, session.verticalGoal())
+            assertEquals(TextRange(7, 16), session.verticalMove(16, 65.0, true).field().selection)
+            session.verticalMove(10, 65.0, false)
+            assertEquals(9, session.command(WritingKey.LEFT, false, -1, "", "")!!.head)
+            assertNull(session.verticalGoal())
+        }
+    }
+
     @Test fun richClipboardFollowsUtf16EditsAndRejectsANewSession() {
         val source = "🌿 **sample**"
         WritingSession(source).use { draft ->

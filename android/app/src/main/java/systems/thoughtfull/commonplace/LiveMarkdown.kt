@@ -59,6 +59,7 @@ internal fun WritingView.render(
     previews: List<LivePreview> = emptyList(),
     blankWidth: Float = 1f,
     lineHeight: Int = 1,
+    workTitle: Boolean = false,
     prefixWidthEm: (AnnotatedString) -> Float,
 ): TransformedText {
     val forward = IntArray(source.length + 1)
@@ -136,6 +137,10 @@ internal fun WritingView.render(
             if (run.look == Look.Link) content.addStringAnnotation("link", run.start.toString(), start, end)
         }
     }
+    if (workTitle) {
+        val end = forward[source.indexOf('\n').let { if (it < 0) source.length else it }]
+        if (end > 0) content.addStyle(Look.Heading(1u).span(colors), 0, end)
+    }
     if (indents.isNotEmpty()) {
         // Measure the visible marker with the same spans as the field. A checkbox,
         // for example, can be a different width from both its source and a bullet.
@@ -187,6 +192,47 @@ internal fun WritingSession.accept(before: TextFieldValue, next: TextFieldValue)
     return input(start, end, new.substring(start, limit), false)
 }
 
+private val navigationKeys = setOf(
+    WritingKey.LEFT, WritingKey.RIGHT, WritingKey.WORD_LEFT, WritingKey.WORD_RIGHT,
+    WritingKey.START, WritingKey.END,
+)
+
+internal fun TransformedText.rowEdge(layout: TextLayoutResult, head: Int, end: Boolean): Int {
+    val row = layout.getLineForOffset(offsetMapping.originalToTransformed(head))
+    val edge = if (end) layout.getLineEnd(row, visibleEnd = true) else layout.getLineStart(row)
+    return offsetMapping.transformedToOriginal(edge)
+}
+
+// The same preferred x survives short lines and repeated Shift+Down. A
+// collapsed table or drawing has only one editable entry point on each side.
+internal fun TransformedText.verticalTarget(
+    layout: TextLayoutResult, head: Int, preferred: Double?, down: Boolean, count: Int,
+    grids: List<LiveTable>, previews: List<LivePreview>,
+): Pair<Int, Double> {
+    fun shown(at: Int) = offsetMapping.originalToTransformed(at)
+    fun line(at: Int) = layout.getLineForOffset(shown(at))
+    val x = preferred ?: layout.getCursorRect(shown(head)).left.toDouble()
+    val row = line(head) + if (down) count else -count
+    if (row < 0) return 0 to x
+    if (row >= layout.lineCount) return offsetMapping.transformedToOriginal(text.length) to x
+    for (grid in grids) {
+        val first = line(grid.source.start)
+        if (row in first until first + grid.lines)
+            return (if (down) grid.source.cursor else grid.source.lastLine) to x
+    }
+    for (preview in previews) {
+        val item = preview.source
+        if (!item.block || item.revealed) continue
+        val first = line(item.start)
+        if (row in first until first + preview.lines)
+            return (if (down) item.cursor else item.lastLine) to x
+    }
+    val y = (layout.getLineTop(row) + layout.getLineBottom(row)) / 2
+    val offset = layout.getOffsetForPosition(androidx.compose.ui.geometry.Offset(x.toFloat(), y))
+    val edge = offset.coerceIn(layout.getLineStart(row), layout.getLineEnd(row, visibleEnd = true))
+    return offsetMapping.transformedToOriginal(edge) to x
+}
+
 @Composable
 internal fun LiveMarkdown(
     session: WritingSession,
@@ -230,13 +276,23 @@ internal fun LiveMarkdown(
         result.picker?.let(picker)
     }
     fun key(action: WritingKey, extend: Boolean = false, at: Int = -1): Boolean {
-        if (locked) return false
+        if (locked && action !in navigationKeys) return false
         val response = session.command(action, extend, at, "", "") ?: return false
         apply(response)
         return true
     }
     fun next(input: TextFieldValue) {
         if (input.text == current.text) {
+            val selection = input.selection
+            if (input.composition == null && current.composition == null &&
+                !selection.collapsed && selection.start == current.selection.start &&
+                selection.end != current.selection.end
+            ) {
+                session.dragSelection(selection.start, selection.end)?.let {
+                    update(input.copy(selection = TextRange(it.anchor, it.head)))
+                    return
+                }
+            }
             update(input)
             return
         }
@@ -262,14 +318,15 @@ internal fun LiveMarkdown(
                 display.tables.map { LiveTable(it, width, pad, lineHeight, style, measurer, assets, emPx, density) }
             }
         }
-        val view = remember(display, grids, previews, value.text, colors, style, measurer, emPx, blank, lineHeight) {
+        val workTitle = note.kind == "task" || note.kind == "project"
+        val view = remember(display, grids, previews, value.text, colors, style, measurer, emPx, blank, lineHeight, workTitle) {
             display.render(value.text, colors, grids.associate { it.source.start to it.lines },
-                previews, blank.size.width.coerceAtLeast(1).toFloat(), lineHeight) { prefix ->
+                previews, blank.size.width.coerceAtLeast(1).toFloat(), lineHeight, workTitle) { prefix ->
                 val row = measurer.measure(prefix, style = style, softWrap = false)
                 row.getHorizontalPosition(prefix.length, usePrimaryDirection = true) / emPx
             }
         }
-        val marked = remember(view, spelling.marks) { view.underline(spelling.marks, colors.error) }
+        val marked = remember(view, spelling.marks, colors.error) { view.underline(spelling.marks, colors.error) }
         val latest by rememberUpdatedState(marked)
         val currentGrids by rememberUpdatedState(grids)
         val latestPreviews by rememberUpdatedState(previews)
@@ -353,6 +410,7 @@ internal fun LiveMarkdown(
                             ctrl && e.key == Key.X || e.isShiftPressed && e.key == Key.Delete -> return@onPreviewKeyEvent clipboard.copy(true)
                             ctrl && e.key == Key.V || e.isShiftPressed && e.key == Key.Insert -> return@onPreviewKeyEvent clipboard.paste()
                         }
+                        if (e.isAltPressed && (ctrl || e.isShiftPressed)) return@onPreviewKeyEvent false
                         val cmd = when {
                             ctrl && e.key == Key.O -> {
                                 session.linkAt(value.selection.end)?.let(open) ?: return@onPreviewKeyEvent false
@@ -363,28 +421,32 @@ internal fun LiveMarkdown(
                             ctrl && e.key == Key.Enter -> if (e.isShiftPressed) WritingKey.MOVE_UP else WritingKey.MOVE_DOWN
                             e.isAltPressed && e.key == Key.DirectionUp -> WritingKey.MOVE_UP
                             e.isAltPressed && e.key == Key.DirectionDown -> WritingKey.MOVE_DOWN
+                            ctrl && e.key == Key.DirectionLeft -> WritingKey.WORD_LEFT
+                            ctrl && e.key == Key.DirectionRight -> WritingKey.WORD_RIGHT
+                            ctrl && e.key == Key.Backspace -> WritingKey.DELETE_WORD_LEFT
+                            ctrl && e.key == Key.Delete -> WritingKey.DELETE_WORD_RIGHT
+                            ctrl && e.key == Key.MoveHome -> WritingKey.START
+                            ctrl && e.key == Key.MoveEnd -> WritingKey.END
                             ctrl || e.isAltPressed -> return@onPreviewKeyEvent false
-                            e.key == Key.DirectionDown || e.key == Key.DirectionUp -> {
+                            e.key == Key.MoveHome || e.key == Key.MoveEnd -> {
                                 val result = layout ?: return@onPreviewKeyEvent false
-                                if ((grids.isEmpty() && previews.isEmpty()) || result.layoutInput.text != marked.text) return@onPreviewKeyEvent false
-                                fun line(at: Int) = result.getLineForOffset(view.offsetMapping.originalToTransformed(at))
-                                val down = e.key == Key.DirectionDown
-                                val next = line(value.selection.end) + if (down) 1 else -1
-                                val table = grids.firstOrNull {
-                                    val first = line(it.source.start)
-                                    next in first until first + it.lines
-                                }?.source
-                                val drawing = previews.firstOrNull {
-                                    val first = line(it.source.start)
-                                    it.source.block && !it.source.revealed && next in first until first + it.lines
-                                }?.source
-                                val to = when {
-                                    table != null -> if (down) table.cursor else table.lastLine
-                                    drawing != null -> if (down) drawing.cursor else drawing.lastLine
-                                    else -> return@onPreviewKeyEvent false
-                                }
-                                val from = if (e.isShiftPressed) value.selection.start else to
-                                update(value.copy(selection = TextRange(from, to)))
+                                if (result.layoutInput.text != marked.text) return@onPreviewKeyEvent false
+                                val offset = marked.rowEdge(result, value.selection.end, e.key == Key.MoveEnd)
+                                val anchor = if (e.isShiftPressed) value.selection.start else offset
+                                update(value.copy(selection = TextRange(anchor, offset)))
+                                return@onPreviewKeyEvent true
+                            }
+                            e.key == Key.DirectionDown || e.key == Key.DirectionUp ||
+                                e.key == Key.PageDown || e.key == Key.PageUp -> {
+                                val result = layout ?: return@onPreviewKeyEvent false
+                                if (result.layoutInput.text != marked.text || locked) return@onPreviewKeyEvent false
+                                val head = value.selection.end
+                                val down = e.key == Key.DirectionDown || e.key == Key.PageDown
+                                val page = e.key == Key.PageDown || e.key == Key.PageUp
+                                val count = if (page) (scroll.viewportSize / lineHeight - 1).coerceAtLeast(1) else 1
+                                val (to, goal) = marked.verticalTarget(result, head, session.verticalGoal(),
+                                    down, count, grids, previews)
+                                apply(session.verticalMove(to, goal, e.isShiftPressed))
                                 return@onPreviewKeyEvent true
                             }
                             e.key == Key.Tab -> if (e.isShiftPressed) WritingKey.OUTDENT else WritingKey.INDENT

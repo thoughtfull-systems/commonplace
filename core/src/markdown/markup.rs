@@ -658,6 +658,84 @@ fn alignment_of(alignment: pulldown_cmark::Alignment) -> Alignment {
 mod tests {
     use super::*;
     #[test]
+    fn finds_boxes_in_loose_lists() {
+        let tree = parse("- [ ] one\n\n- [x] two\n");
+        let Block::List { items, .. } = &tree[0] else {
+            panic!("{tree:?}")
+        };
+        assert_eq!(items[0].checked, Some(false));
+        assert_eq!(items[1].checked, Some(true));
+    }
+
+    #[test]
+    fn parses_blocks_and_spans() {
+        let tree = parse(
+            "# Title\n\nSome *emphasis*, ==highlight== and =underline=.\n\n- [x] done\n- todo\n",
+        );
+        assert!(matches!(&tree[0], Block::Heading { level: 1, .. }));
+        let Block::Paragraph(inlines) = &tree[1] else {
+            panic!("{tree:?}")
+        };
+        assert!(inlines.iter().any(|i| matches!(i, Inline::Highlight(_))));
+        assert!(inlines.iter().any(|i| matches!(i, Inline::Underline(_))));
+        let Block::List { items, .. } = &tree[2] else {
+            panic!("{tree:?}")
+        };
+        assert_eq!(items[0].checked, Some(true));
+    }
+
+    #[test]
+    fn marks_hold_other_spans() {
+        let text = |t: &str| Inline::Text(t.into());
+        assert_eq!(
+            parse("==**this**== and =a ==b= c=="),
+            [Block::Paragraph(vec![
+                Inline::Highlight(vec![Inline::Strong(vec![text("this")])]),
+                text(" and "),
+                Inline::Underline(vec![text("a ==b")]),
+                text(" c=="),
+            ])]
+        );
+    }
+
+    #[test]
+    fn finds_wikilinks_embeds_and_bare_addresses() {
+        let tree = parse(
+            "See [[01k97krzh1fcx9rk9fhsgt1de7|the *label*]] and ![[01k97krzh1fcx9rk9fhsgt1de7]] at https://example.com.",
+        );
+        let Block::Paragraph(inlines) = &tree[0] else {
+            panic!("{tree:?}")
+        };
+        assert!(
+            inlines
+                .iter()
+                .any(|i| matches!(i, Inline::WikiLink { label: Some(_), .. }))
+        );
+        assert!(inlines.iter().any(|i| matches!(i, Inline::Embed { .. })));
+        assert!(
+            inlines
+                .iter()
+                .any(|i| matches!(i, Inline::Link { url, .. } if url == "https://example.com"))
+        );
+        assert!(!flatten_text(inlines).contains("!!"));
+    }
+
+    #[test]
+    fn has_no_setext_headings() {
+        let tree = parse("Not a heading\n===\n\nNor this\n---\n");
+        assert!(matches!(&tree[0], Block::Paragraph(_)));
+        assert_eq!(
+            flatten_text(match &tree[0] {
+                Block::Paragraph(i) => i,
+                _ => unreachable!(),
+            }),
+            "Not a heading ==="
+        );
+        assert!(matches!(&tree[1], Block::Paragraph(_)));
+        assert!(matches!(&tree[2], Block::Rule));
+    }
+
+    #[test]
     fn renders_math_diagrams_and_tables() {
         let body = [
             "Inline $x^2$.\n\n$$\\int f$$\n\n```math\na+b\n```\n\n",

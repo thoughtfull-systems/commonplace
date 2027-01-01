@@ -160,8 +160,9 @@ class Library(directory: File) : AutoCloseable {
         "series" to series, "journal" to journal, "kinds" to kinds?.let(::JSONArray), "inbox" to inInbox,
         "entry-from" to entryFrom, "entry-through" to entryThrough).objects("notes") { it.note() }
 
-    suspend fun create(kind: String, body: String, project: String? = null) =
-        call("create", "today" to LocalDate.now().toString(), "kind" to kind, "body" to body, "project" to project).note()
+    suspend fun create(kind: String, body: String, project: String? = null, space: String? = null) =
+        call("create", "today" to LocalDate.now().toString(), "kind" to kind, "body" to body, "project" to project,
+            "space" to space).note()
     suspend fun convert(id: String, kind: String) =
         call("convert", "id" to id, "kind" to kind).note()
     suspend fun move(id: String, space: String) =

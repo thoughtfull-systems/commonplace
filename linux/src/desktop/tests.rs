@@ -256,21 +256,59 @@ fn capture_flow() {
     let before = editor.source();
     editor.type_text("[");
     editor.type_text("[");
-    let modal = ui.window.visible_dialog().expect("typed picker");
-    let search = find(&modal, &|_: &gtk::SearchEntry| true).unwrap();
-    search.set_text("New linked title 17034");
-    let confirm = find(&modal, &|button: &gtk::Button| {
-        button.label().as_deref() == Some("Insert")
-    })
-    .unwrap();
-    confirm.emit_clicked();
+    let menu = editor.link_popup().expect("typed picker");
+    let entry = find(&menu, &|_: &gtk::SearchEntry| true).unwrap();
+    wait_for_layout(menu.upcast_ref());
+    assert!(ui.window.visible_dialog().is_none());
+    assert_eq!(menu.parent().as_ref(), Some(editor.upcast_ref()));
+    // Use the keyboard before the async search returns, just as a fast typist does.
+    entry.set_text("  New linked title 17034  ");
+    entry.emit_by_name::<()>("activate", &[]);
+    wait_until(|| editor.source().ends_with("]]"));
     let saved = call(&core, json!({"op":"get","id":active})).unwrap();
     let linked = saved["links"][0].as_str().expect("newly created target");
     assert_eq!(saved["body"], format!("{before}[[{linked}]]"));
     assert_eq!(
         call(&core, json!({"op":"get","id":linked})).unwrap()["body"],
-        "New linked title 17034"
+        "# New linked title 17034"
     );
+    // A second search with a nonempty query keeps Create on top, but Enter
+    // selects the existing result. Escape leaves the exact selection alone.
+    editor.end();
+    editor.type_text("[");
+    editor.type_text("[");
+    let menu = editor.link_popup().unwrap();
+    let entry = find(&menu, &|_: &gtk::SearchEntry| true).unwrap();
+    let list = find(&menu, &|_: &gtk::ListBox| true).unwrap();
+    entry.set_text("New linked title 17034");
+    wait_until(|| list.selected_row().is_some_and(|row| row.index() == 1));
+    assert!(list.row_at_index(0).is_some());
+    entry.emit_by_name::<()>("stop-search", &[]);
+    wait_until(|| editor.link_popup().is_none());
+    assert_eq!(
+        editor.source(),
+        format!("{}[[", saved["body"].as_str().unwrap())
+    );
+    let undo = || {
+        let _ = editor.key(gtk::gdk::Key::z, gtk::gdk::ModifierType::CONTROL_MASK);
+    };
+    undo();
+    assert_eq!(editor.source(), saved["body"]);
+    editor.end();
+    editor.type_text("[");
+    editor.type_text("[");
+    let menu = editor.link_popup().unwrap();
+    let entry = find(&menu, &|_: &gtk::SearchEntry| true).unwrap();
+    entry.set_text("New linked title 17034");
+    entry.emit_by_name::<()>("activate", &[]);
+    wait_until(|| editor.link_popup().is_none());
+    let original = saved["body"].as_str().unwrap();
+    assert_eq!(editor.source(), format!("{original}[[{linked}]]"));
+    undo();
+    assert_eq!(editor.source(), format!("{original}[["));
+    undo();
+    assert_eq!(editor.source(), original);
+    ui.save();
     let at = before.len() + 2;
     editor.select(commonplace_core::markdown::editor::Selection {
         anchor: at + 3,
@@ -772,6 +810,15 @@ fn follow_through(ui: &Rc<Workspace>, work: &Value, original: &Value) {
     assert_eq!(children()["notes"][0]["archived"], true);
     ui.open(original.as_str());
     assert_eq!(ui.current.borrow()["links"][0], *id);
+}
+
+pub(super) fn wait_until(mut ready: impl FnMut() -> bool) {
+    let until = Instant::now() + Duration::from_secs(4);
+    while !ready() {
+        assert!(Instant::now() < until, "Widget did not settle");
+        glib::MainContext::default().iteration(false);
+        std::thread::sleep(Duration::from_millis(3));
+    }
 }
 
 fn wait_for_layout(widget: &gtk::Widget) {

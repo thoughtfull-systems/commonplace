@@ -165,6 +165,12 @@ pub enum WritingKey {
     ForwardDelete,
     Left,
     Right,
+    WordLeft,
+    WordRight,
+    Start,
+    End,
+    DeleteWordLeft,
+    DeleteWordRight,
     Toggle,
     Link,
 }
@@ -718,6 +724,32 @@ impl WritingSession {
         result(&e, picker)
     }
 
+    /// Compose sends source offsets for touch handles. Use the selection
+    /// that produced the current display to include hidden closing syntax,
+    /// just as a mouse drag in the GTK editor does.
+    pub fn drag_selection(&self, anchor: i32, head: i32) -> Option<WritingResult> {
+        let mut editor = self.0.lock().unwrap();
+        let showing = editor.selection().range();
+        let at = byte(editor.text(), anchor);
+        let to = byte(editor.text(), head);
+        editor.select(at, to);
+        editor.take_in_syntax(&showing);
+        (editor.selection().head != to).then(|| result(&editor, None))
+    }
+
+    /// Up/Down keep the original horizontal position even across short rows.
+    /// Compose supplies the nearest source position in each shaped line.
+    pub fn vertical_goal(&self) -> Option<f64> {
+        self.0.lock().unwrap().goal()
+    }
+
+    pub fn vertical_move(&self, at: i32, goal: f64, extend: bool) -> WritingResult {
+        let mut editor = self.0.lock().unwrap();
+        let offset = byte(editor.text(), at);
+        editor.move_vertically(offset, goal, extend);
+        result(&editor, None)
+    }
+
     pub fn command(
         &self,
         key: WritingKey,
@@ -753,13 +785,31 @@ impl WritingSession {
                 };
                 e.insert_link(range, &expected, id)
             }
-            WritingKey::Left | WritingKey::Right => {
-                let direction = if matches!(key, WritingKey::Left) {
+            WritingKey::Left
+            | WritingKey::Right
+            | WritingKey::WordLeft
+            | WritingKey::WordRight
+            | WritingKey::Start
+            | WritingKey::End => {
+                let direction = match key {
+                    WritingKey::Left | WritingKey::WordLeft | WritingKey::Start => Direction::Back,
+                    _ => Direction::Forward,
+                };
+                let unit = match key {
+                    WritingKey::Start | WritingKey::End => Unit::Text,
+                    WritingKey::WordLeft | WritingKey::WordRight => Unit::Word,
+                    _ => Unit::Grapheme,
+                };
+                e.move_by(unit, direction, extend);
+                true
+            }
+            WritingKey::DeleteWordLeft | WritingKey::DeleteWordRight => {
+                let direction = if matches!(key, WritingKey::DeleteWordLeft) {
                     Direction::Back
                 } else {
                     Direction::Forward
                 };
-                e.move_by(Unit::Grapheme, direction, extend);
+                e.delete(Unit::Word, direction);
                 true
             }
             WritingKey::Backspace => {
@@ -782,6 +832,95 @@ impl WritingSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn touch_handles_include_hidden_syntax_in_both_directions() {
+        let source = "🌱 some **task** end";
+        let start = source.find("task").unwrap();
+        let start = i32::try_from(source[..start].encode_utf16().count()).unwrap();
+        let end = i32::try_from(source.encode_utf16().count()).unwrap();
+        let e = WritingSession::new(source.to_owned());
+        e.show(0, 0, true);
+        let forward = e.drag_selection(0, start + 4).unwrap();
+        assert_eq!((forward.anchor, forward.head), (0, start + 6));
+        e.show(end, end, true);
+        let backward = e.drag_selection(end, start).unwrap();
+        assert_eq!((backward.anchor, backward.head), (end, start - 2));
+        e.show(start, start, true);
+        assert!(e.drag_selection(0, start + 4).is_none());
+        assert!(
+            e.command(WritingKey::Undo, false, -1, String::new(), String::new())
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn shared_zibaldone_examples_restore_source_and_directed_selection() {
+        fn marked(source: &str, reversed: bool) -> WritingResult {
+            let start = source.find('|').unwrap();
+            let end = source.rfind('|').unwrap();
+            let a = source[..start].encode_utf16().count() as i32;
+            let b = source[..end].replace('|', "").encode_utf16().count() as i32;
+            let (anchor, head) = if reversed { (b, a) } else { (a, b) };
+            WritingResult {
+                source: source.replace('|', ""),
+                anchor,
+                head,
+                picker: None,
+            }
+        }
+        let cases: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../../../tests/fixtures/editor.json")).unwrap();
+        for case in cases {
+            let reverse = case["reverse"] == true;
+            let before = marked(case["before"].as_str().unwrap(), reverse);
+            let after = marked(case["after"].as_str().unwrap(), reverse);
+            let e = WritingSession::new(before.source.clone());
+            let view = e.show(before.anchor, before.head, true);
+            if let Some(visible) = case["visible"].as_str() {
+                let mut shown = before.source.clone();
+                for change in view.changes.into_iter().rev() {
+                    let start = byte(&before.source, change.start);
+                    let end = byte(&before.source, change.end);
+                    shown.replace_range(start..end, &change.label);
+                }
+                assert_eq!(shown, visible, "{case}");
+            }
+            let check = |actual: WritingResult, want: &WritingResult| {
+                assert_eq!(
+                    (actual.source.as_str(), actual.anchor, actual.head),
+                    (want.source.as_str(), want.anchor, want.head),
+                    "{case}"
+                );
+            };
+            let action = case["key"].as_str().unwrap();
+            let edit = if action == "TYPE" {
+                e.input(
+                    before.anchor.min(before.head),
+                    before.anchor.max(before.head),
+                    case["text"].as_str().unwrap().into(),
+                    true,
+                )
+            } else {
+                let key = match action {
+                    "ENTER" => WritingKey::Enter,
+                    "CONTINUE" => WritingKey::Continue,
+                    "INDENT" => WritingKey::Indent,
+                    "OUTDENT" => WritingKey::Outdent,
+                    "MOVE_UP" => WritingKey::MoveUp,
+                    "MOVE_DOWN" => WritingKey::MoveDown,
+                    "BACKSPACE" => WritingKey::Backspace,
+                    "DELETE_WORD_LEFT" => WritingKey::DeleteWordLeft,
+                    "DELETE_WORD_RIGHT" => WritingKey::DeleteWordRight,
+                    _ => panic!("Unrecognized test key {action}"),
+                };
+                command(&e, key)
+            };
+            check(edit, &after);
+            check(command(&e, WritingKey::Undo), &before);
+            check(command(&e, WritingKey::Redo), &after);
+        }
+    }
 
     #[test]
     fn math_and_diagrams_use_live_previews_and_keep_history_clean() {
@@ -998,6 +1137,48 @@ mod tests {
         let edit = session.select_cell(table.start, cell.path.clone()).unwrap();
         assert_eq!(&source[edit.anchor as usize..edit.head as usize], "value");
         assert!(session.select_cell(table.start, vec![0, 1, 0]).is_none());
+    }
+
+    // Zibaldone's movement and deletion examples, exercised through the
+    // same UTF-16 boundary as a physical keyboard on Android.
+    #[test]
+    fn word_navigation_and_deletion_follow_the_display_and_preserve_undo() {
+        let e = WritingSession::new("🌿 one two, three".into());
+        let run = |key, extend| {
+            e.command(key, extend, -1, String::new(), String::new())
+                .unwrap()
+        };
+        e.show(7, 7, true);
+        assert_eq!(run(WritingKey::WordRight, false).head, 10);
+        assert_eq!(run(WritingKey::WordRight, false).head, 17);
+        assert_eq!(run(WritingKey::WordLeft, false).head, 12);
+        let erased = run(WritingKey::DeleteWordLeft, false);
+        assert_eq!((erased.source.as_str(), erased.head), ("🌿 one three", 7));
+        assert_eq!(run(WritingKey::DeleteWordRight, false).source, "🌿 one ");
+        assert_eq!(run(WritingKey::Undo, false).source, "🌿 one three");
+        assert_eq!(run(WritingKey::Undo, false).head, 12);
+        let back = run(WritingKey::Start, true);
+        assert_eq!((back.anchor, back.head), (12, 0));
+        let forward = run(WritingKey::End, true);
+        assert_eq!((forward.anchor, forward.head), (12, 17));
+    }
+
+    #[test]
+    fn short_visual_rows_preserve_horizontal_goal_until_the_next_nonvertical_edit() {
+        let e = WritingSession::new("🌱 hello\nx\n12345678".into());
+        e.show(7, 7, true);
+        let row = e.vertical_move(10, 67.5, true);
+        e.show(row.anchor, row.head, true);
+        assert_eq!(e.vertical_goal(), Some(67.5));
+        let last = e.vertical_move(16, 67.5, true);
+        assert_eq!((last.anchor, last.head), (7, 16));
+        e.vertical_move(10, 67.5, false);
+        assert_eq!(e.vertical_goal(), Some(67.5));
+        assert_eq!(command(&e, WritingKey::Left).head, 9);
+        assert_eq!(e.vertical_goal(), None);
+        e.vertical_move(16, 40.0, false);
+        e.input(16, 16, "!".into(), false);
+        assert_eq!(e.vertical_goal(), None);
     }
 
     #[test]

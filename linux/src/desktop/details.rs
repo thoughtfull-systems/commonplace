@@ -378,6 +378,7 @@ impl Panel {
             .visible(false)
             .build();
         let done = gtk::CheckButton::builder()
+            .css_classes(["cp-task-box"])
             .tooltip_text("Toggle completion (Ctrl+Shift+Enter)")
             .build();
         let details = labeled("Details", "win.details");
@@ -677,6 +678,7 @@ impl Panel {
         let row = gtk::Box::new(Horizontal, 4);
         if member.is_some() {
             let done = gtk::CheckButton::builder()
+                .css_classes(["cp-task-box"])
                 .sensitive(note["skipped"] != true)
                 .active(note["completed"] == true)
                 .tooltip_text("Toggle completion")

@@ -372,6 +372,7 @@ mod imp {
         pub edited: RefCell<Option<Box<dyn Fn()>>>,
 
         pub open_link: Callback<LinkTarget>,
+        pub link_picker: RefCell<Option<gtk::Popover>>,
         pub pick_link: Callback<Range<usize>>,
         /// The word or line a double or triple click selected, which a drag with the button still
         /// down grows from by whole words or lines.
@@ -495,6 +496,10 @@ impl EditorWidget {
         if let Some(scrolled) = self.own_scroller() {
             scrolled.vadjustment().set_value(0.0);
         }
+        let link_picker = imp.link_picker.borrow_mut().take();
+        if let Some(picker) = link_picker {
+            picker.popdown();
+        }
         imp.session.set(imp.session.get().wrapping_add(1));
         imp.image_generation
             .set(imp.image_generation.get().wrapping_add(1));
@@ -575,6 +580,11 @@ impl EditorWidget {
         self.selection().range()
     }
 
+    /// A memo can become a task or project without changing its Markdown.
+    pub(super) fn restyle_title(&self) {
+        self.relayout();
+    }
+
     pub fn set_titles(&self, titles: HashMap<Id, LinkTitle>) {
         let changed = self
             .imp()
@@ -586,6 +596,37 @@ impl EditorWidget {
             self.reload_tables();
             self.relayout();
         }
+    }
+
+    pub(super) fn show_link_picker(&self, popup: &gtk::Popover) {
+        let previous = self.imp().link_picker.replace(Some(popup.clone()));
+        if let Some(previous) = previous {
+            previous.popdown();
+        }
+        let session = self.session();
+        let weak = self.downgrade();
+        popup.connect_closed(move |menu| {
+            if let Some(widget) = weak.upgrade()
+                && widget.session() == session
+                && widget.imp().link_picker.borrow().as_ref() == Some(menu)
+            {
+                widget.imp().link_picker.take();
+                widget.grab_focus();
+            }
+            let menu = menu.clone();
+            glib::idle_add_local_once(move || {
+                if menu.parent().is_some() {
+                    menu.unparent();
+                }
+            });
+        });
+        popup.set_parent(self);
+        popup.popup();
+    }
+
+    #[cfg(test)]
+    pub(super) fn link_popup(&self) -> Option<gtk::Popover> {
+        self.imp().link_picker.borrow().clone()
     }
 
     pub fn insert_link(&self, range: Range<usize>, expected: &str, target: Id) {
@@ -2030,7 +2071,7 @@ impl EditorWidget {
 
     // Each key reads best as one arm of one match.
     #[allow(clippy::too_many_lines)]
-    fn key(&self, key: gdk::Key, state: gdk::ModifierType) -> glib::Propagation {
+    pub(super) fn key(&self, key: gdk::Key, state: gdk::ModifierType) -> glib::Propagation {
         let modifiers = state & gtk::accelerator_get_default_mod_mask();
         let control = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
         let shift = modifiers.contains(gdk::ModifierType::SHIFT_MASK);
@@ -3655,6 +3696,132 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "requires a test display"]
+    fn checkboxes_track_the_text_scale() {
+        gtk::test_synced(gtk_checkboxes_match_markdown_at_each_font_size);
+    }
+
+    fn gtk_checkboxes_match_markdown_at_each_font_size() {
+        let Some(editor) = widget("- [x] A Markdown checkbox\n\n|End") else {
+            return;
+        };
+        super::super::checkbox::install();
+        let settings = gtk::Settings::default().unwrap();
+        let old_animations = settings.is_gtk_enable_animations();
+        let old_font = settings.gtk_font_name();
+        settings.set_gtk_enable_animations(false);
+        settings.set_gtk_font_name(Some("Adwaita Sans 11"));
+        let check = gtk::CheckButton::with_label("A native checkbox");
+        let indicator = check.first_child().unwrap();
+        let label = check
+            .last_child()
+            .unwrap()
+            .downcast::<gtk::Label>()
+            .unwrap();
+        assert_eq!(indicator.css_name(), "check");
+        check.add_css_class("cp-task-box");
+        let panes = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        panes.append(&check);
+        panes.append(
+            &gtk::ScrolledWindow::builder()
+                .child(&editor)
+                .vexpand(true)
+                .build(),
+        );
+        let window = gtk::Window::builder()
+            .child(&panes)
+            .default_width(300)
+            .default_height(150)
+            .build();
+        let redraw = |window: &gtk::Window| {
+            use std::{cell::Cell, rc::Rc};
+            window.present();
+            let clock = window.frame_clock().unwrap();
+            let painted = Rc::new(Cell::new(false));
+            let observed = painted.clone();
+            let id = clock.connect_after_paint(move |_| observed.set(true));
+            window.queue_draw();
+            super::super::tests::wait_until(|| painted.get());
+            clock.disconnect(id);
+        };
+        redraw(&window);
+        let renderer = window.renderer().unwrap();
+
+        let sizes = ["Adwaita Sans 11", "Adwaita Sans 16"].map(|font| {
+            settings.set_gtk_font_name(Some(font));
+            editor.rebuild_layout();
+            redraw(&window);
+            let (markdown, markdown_gap, markdown_rise) = {
+                let lines = editor.imp().lines.borrow();
+                let line = &lines[0];
+                let marker = &line.markers[0];
+                let rect = marker_rect(line, marker);
+                let start = i32::try_from(line.shown(marker.range.end)).unwrap();
+                let gap = pixels(line.layout.index_to_pos(start).x());
+                let rise = pixels(line.layout.baseline()) - f64::from(rect.center().y());
+                (rect, gap - f64::from(rect.x() + rect.width()), rise)
+            };
+            let native = indicator.compute_bounds(&check).unwrap();
+            let (x, y) = label.layout_offsets();
+            let bounds = label.compute_bounds(&check).unwrap();
+            let gap = f64::from(bounds.x() - native.x() - native.width()) + f64::from(x);
+            let rise = f64::from(bounds.y() - native.center().y())
+                + f64::from(y)
+                + pixels(label.layout().baseline());
+            assert_eq!(
+                (native.width(), native.height()),
+                (markdown.width(), markdown.height())
+            );
+            assert!(
+                (gap - markdown_gap).abs() <= 0.5,
+                "gap at {font}: {gap} vs. {markdown_gap}"
+            );
+            assert!(
+                (rise - markdown_rise).abs() <= 0.5,
+                "rise at {font}: {rise} vs. {markdown_rise}"
+            );
+
+            let paint = |checked| {
+                check.set_active(checked);
+                redraw(&window);
+                let snapshot = gtk::Snapshot::new();
+                check.snapshot_child(&indicator, &snapshot);
+                let texture = renderer.render_texture(snapshot.to_node().unwrap(), Some(&native));
+                let stride = usize::try_from(texture.width()).unwrap() * 4;
+                let height = usize::try_from(texture.height()).unwrap();
+                let mut bytes = vec![0; stride * height];
+                texture.download(&mut bytes, stride);
+                let center = (height / 2) * stride + (stride / 8) * 4;
+                (bytes[center + 3], bytes)
+            };
+            let (alpha, outline) = paint(false);
+            assert_eq!(alpha, 0);
+            let darkest = outline
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| p[3])
+                .max()
+                .unwrap();
+            assert!(darkest > 128, "outline opacity at {font}: {darkest}");
+            let (alpha, filled) = paint(true);
+            assert_eq!(alpha, 255);
+            assert!(
+                filled
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|p| p.iter().all(|&channel| channel > 240))
+            );
+            native.width()
+        });
+        assert!(sizes[0] < sizes[1]);
+        window.destroy();
+        settings.set_gtk_enable_animations(old_animations);
+        settings.set_gtk_font_name(old_font.as_deref());
+    }
+
     fn painted_bullets_stay_smaller_than_checkboxes() {
         let Some(widget) = widget("- [ ] to do\n- dash\n* dot\n+ plus\n\n|End") else {
             return;
@@ -4706,6 +4873,38 @@ mod tests {
         assert!(!widget.imp().editor.borrow().as_ref().unwrap().can_undo());
     }
 
+    // Ported from Zibaldone's full_task_titles_match_project_titles_without_markdown_headings.
+    fn work_titles_match_heading_titles_without_changing_the_markdown() {
+        let Some(project) = widget("# Same title\n|Notes") else {
+            return;
+        };
+        let Some(task) = widget("Same title\n|Notes") else {
+            return;
+        };
+        let Some(memo) = widget("Same title\n|Notes") else {
+            return;
+        };
+        for w in [&project, &task, &memo] {
+            w.add_css_class("cp-note-editor");
+        }
+        for work in [&project, &task] {
+            work.add_css_class("cp-work-editor");
+        }
+        let title = |w: &EditorWidget| {
+            w.lay_out(601);
+            let rows = w.imp().lines.borrow();
+            (rows[0].layout.text(), rows[0].layout.size().1, rows[1].y)
+        };
+        let full = title(&task);
+        assert_eq!(full, title(&project));
+        assert_eq!(full.0, "Same title");
+        assert!(full.1 > title(&memo).1);
+        assert_eq!(task.source(), "Same title\nNotes");
+        task.remove_css_class("cp-work-editor");
+        task.restyle_title();
+        assert_eq!(title(&task), title(&memo));
+    }
+
     fn maps_drawn_titles_to_source_and_opens_every_glyph() {
         let id: Id = "01k97krzh1fcx9rk9fhsgt1de7".parse().unwrap();
         let text = format!("**[[{id}]]** after\n|end");
@@ -5132,7 +5331,67 @@ mod tests {
         });
     }
 
+    // Run the same source and directed selection as Android, this time
+    // through the actual GTK key dispatch and Pango layout.
+    fn shared_zibaldone_examples() {
+        use commonplace_core::markdown::editor::Selection;
+        fn marked(s: &str, reverse: bool) -> (String, Selection) {
+            let a = s.find('|').unwrap();
+            let h = s.rfind('|').unwrap().saturating_sub(1).max(a);
+            let (anchor, head) = if reverse { (h, a) } else { (a, h) };
+            (s.replace('|', ""), Selection { anchor, head })
+        }
+        let data = include_str!("../../../core/tests/fixtures/editor.json");
+        let cases: Vec<serde_json::Value> = serde_json::from_str(data).unwrap();
+        let Some(w) = widget("|") else { return };
+        use gdk::{Key as K, ModifierType as M};
+        let c = M::CONTROL_MASK;
+        let shift = M::SHIFT_MASK;
+        let none = M::empty();
+        for row in cases {
+            let reverse = row["reverse"] == true;
+            let (body, selection) = marked(row["before"].as_str().unwrap(), reverse);
+            let (expected, after) = marked(row["after"].as_str().unwrap(), reverse);
+            let mut e = Editor::new(Body::detached(&body));
+            e.select(selection.anchor, selection.head);
+            w.set_editor(Some(e));
+            w.lay_out(430);
+            if let Some(visible) = row["visible"].as_str() {
+                let lines = w.imp().lines.borrow();
+                assert_eq!(lines[0].layout.text().as_str(), visible, "{row}");
+            }
+            let key = match row["key"].as_str().unwrap() {
+                "TYPE" => None,
+                "ENTER" => Some((K::Return, none)),
+                "CONTINUE" => Some((K::Return, shift)),
+                "MOVE_UP" => Some((K::Return, c | shift)),
+                "MOVE_DOWN" => Some((K::Return, c)),
+                "INDENT" => Some((K::Tab, none)),
+                "OUTDENT" => Some((K::ISO_Left_Tab, shift)),
+                "BACKSPACE" => Some((K::BackSpace, none)),
+                "DELETE_WORD_LEFT" => Some((K::BackSpace, c)),
+                "DELETE_WORD_RIGHT" => Some((K::Delete, c)),
+                other => panic!("Unknown test action {other}"),
+            };
+            if let Some((key, modifiers)) = key {
+                assert_eq!(w.key(key, modifiers), glib::Propagation::Stop, "{row}");
+            } else {
+                w.type_text(row["text"].as_str().unwrap());
+            }
+            assert_eq!(
+                (w.source(), w.selection()),
+                (expected.clone(), after),
+                "{row}"
+            );
+            let _ = w.key(K::z, c);
+            assert_eq!((w.source(), w.selection()), (body, selection), "{row}");
+            let _ = w.key(K::Z, c | shift);
+            assert_eq!((w.source(), w.selection()), (expected, after), "{row}");
+        }
+    }
+
     fn verify_interactions() {
+        shared_zibaldone_examples();
         init_gtk();
         super::super::layout::install_style();
         caret_motion_reuses_shaping_and_reveals_only_the_affected_paragraph();
@@ -5172,6 +5431,7 @@ mod tests {
         clipboards_with_text_prefer_it_over_an_image();
         a_paste_finishing_after_a_note_switch_leaves_the_new_note_alone();
         delayed_text_pastes_leave_a_new_note_untouched();
+        work_titles_match_heading_titles_without_changing_the_markdown();
         maps_drawn_titles_to_source_and_opens_every_glyph();
         wrapped_titles_keep_their_source_and_web_links_keep_their_targets();
         archived_links_italicize_generated_and_explicit_labels_at_full_color();

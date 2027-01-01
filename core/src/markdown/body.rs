@@ -572,6 +572,38 @@ pub fn wikilink(target: Id, label: Option<&str>) -> String {
 mod table_tests {
     use super::*;
     #[test]
+    fn pairs_marks_like_emphasis() {
+        let spans = marks("=u= ==h== ===b=== a = b \\=no=");
+        let kinds: Vec<Mark> = spans.iter().map(|s| s.mark).collect();
+        assert_eq!(kinds, vec![Mark::Underline, Mark::Highlight, Mark::Both]);
+        assert_eq!(marks("x=5 and y=6").len(), 1);
+        assert_eq!(marks("x\\=5 and y\\=6").len(), 0);
+        assert_eq!(marks("====four====").len(), 0);
+    }
+
+    #[test]
+    fn pairs_marks_around_other_elements() {
+        let pairs = |body: &str| {
+            marks(body)
+                .into_iter()
+                .map(|span| body[span.open.start..span.close.end].to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            pairs("==**this**== and **==that==**"),
+            ["==**this**==", "==that=="]
+        );
+        // A pair can't cross an element's edge, or reach into code or another block.
+        assert_eq!(pairs("**a ==b** c=="), [] as [&str; 0]);
+        assert_eq!(pairs("==a `b==` c\n\nd=="), [] as [&str; 0]);
+        assert_eq!(pairs("x\\=5 and y\\=6"), [] as [&str; 0]);
+        assert_eq!(
+            pairs("==a [[01k97krzh1fcx9rk9fhsgt1de7|=b=]] c=="),
+            ["==a [[01k97krzh1fcx9rk9fhsgt1de7|=b=]] c==", "=b="]
+        );
+    }
+
+    #[test]
     fn reads_list_tables() {
         let content =
             "- - Step\n  - Notes\n- - Install\n  - Download.\n\n    Then check.\n- - Only\n";

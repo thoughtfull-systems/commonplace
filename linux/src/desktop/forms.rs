@@ -432,8 +432,7 @@ pub(super) fn link(ui: &Rc<Workspace>) {
 }
 
 pub(super) fn pick_link(ui: &Rc<Workspace>, range: std::ops::Range<usize>) {
-    let source = ui.current.borrow().clone();
-    if source.is_null() || source["trashed"] == true || !ui.save() {
+    if ui.current.borrow().is_null() || ui.current.borrow()["trashed"] == true || !ui.save() {
         return;
     }
     if ui.layout.file_notes_toggle.is_visible() {
@@ -441,6 +440,10 @@ pub(super) fn pick_link(ui: &Rc<Workspace>, range: std::ops::Range<usize>) {
     }
     let editor = &ui.layout.editor;
     let session = editor.session();
+    let source = {
+        let note = ui.current.borrow();
+        json!({"id":note["id"],"space":note["space"]})
+    };
     let text = editor.source();
     let Some(expected) = text.get(range.clone()).map(str::to_owned) else {
         return;
@@ -455,70 +458,119 @@ pub(super) fn pick_link(ui: &Rc<Workspace>, range: std::ops::Range<usize>) {
         &expected
     };
 
-    let body = gtk::Box::new(Vertical, 10);
-    let search = gtk::SearchEntry::builder()
-        .placeholder_text("Find or create a note")
+    let popup = gtk::Popover::builder()
+        .pointing_to(&editor.cursor_rectangle())
+        .position(gtk::PositionType::Bottom)
         .build();
-    search.set_text(label);
-    body.append(&search);
+    let body = gtk::Box::new(Vertical, 6);
+    let search = gtk::SearchEntry::builder()
+        .placeholder_text("Link to a note")
+        .text(label)
+        .build();
     let results = gtk::ListBox::new();
-    results.add_css_class("boxed-list");
-    let scroller = layout::scroll(&results);
-    scroller.set_min_content_height(240);
+    results.add_css_class("navigation-sidebar");
+    let scroller = gtk::ScrolledWindow::builder()
+        .child(&results)
+        .width_request(360)
+        .min_content_height(240)
+        .max_content_height(320)
+        .propagate_natural_height(true)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .build();
+    body.append(&search);
     body.append(&scroller);
-    let options = Rc::new(RefCell::new(Vec::<String>::new()));
+    popup.set_child(Some(&body));
+
+    // A changed search invalidates its old rows immediately. If Enter arrives
+    // before the library replies, activate the default for the new query.
+    let waiting = Rc::new(Cell::new(true));
+    let submitted = Rc::new(Cell::new(false));
+    let generation = Rc::new(Cell::new(0u64));
+    let choices = Rc::new(RefCell::new(Vec::<LinkChoice>::new()));
     let refresh = glib::clone!(
         #[weak]
         ui,
         #[weak]
         results,
         #[strong]
-        options,
+        choices,
+        #[strong]
+        generation,
+        #[strong]
+        submitted,
+        #[strong]
+        waiting,
         #[strong]
         source,
         move |entry: &gtk::SearchEntry| {
             results.remove_all();
-            let mut ids = options.borrow_mut();
-            ids.clear();
-            let query = entry.text();
-            let Some(response) = ui.request(json!({"op":"list","view":"all","query":query.trim()}))
-            else {
-                return;
-            };
-            for n in response["notes"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|n| n["id"] != source["id"] && n["trashed"] != true)
-                .take(50)
-            {
-                let Some(id) = n["id"].as_str() else { continue };
-                let (_, name) = note_option(&ui, n);
-                let row = gtk::Label::builder()
-                    .label(name)
-                    .xalign(0.0)
-                    .ellipsize(gtk::pango::EllipsizeMode::End)
-                    .build();
-                layout::inset(&row, 10, 10);
-                results.append(&row);
-                ids.push(id.to_owned());
-            }
-            if !query.trim().is_empty() {
-                let row = gtk::Label::builder()
-                    .label(format!("Create “{}”", query.trim()))
-                    .xalign(0.0)
-                    .wrap(true)
-                    .build();
-                layout::inset(&row, 10, 10);
-                results.append(&row);
-                ids.push(String::new());
-            }
-            results.select_row(results.row_at_index(0).as_ref());
+            choices.borrow_mut().clear();
+            waiting.set(true);
+            submitted.set(false);
+            let query = entry.text().trim().to_owned();
+            let mine = generation.get().wrapping_add(1);
+            generation.set(mine);
+            let core = ui.core.clone();
+            glib::spawn_future_local(glib::clone!(
+                #[weak]
+                ui,
+                #[weak]
+                results,
+                #[strong]
+                choices,
+                #[strong]
+                generation,
+                #[strong]
+                submitted,
+                #[strong]
+                waiting,
+                #[strong]
+                source,
+                async move {
+                    let request = json!({"op":"list","view":"all","query":query});
+                    let reply = gtk::gio::spawn_blocking(move || call(&core, request)).await;
+                    if generation.get() != mine
+                        || !results.is_visible()
+                        || ui.layout.editor.session() != session
+                    {
+                        return;
+                    }
+                    waiting.set(false);
+                    let reply = match reply {
+                        Ok(Ok(reply)) => reply,
+                        Ok(Err(error)) => {
+                            ui.toast(&error);
+                            return;
+                        }
+                        Err(_) => {
+                            ui.toast("Note search was interrupted");
+                            return;
+                        }
+                    };
+                    populate_links(
+                        &ui,
+                        &results,
+                        &mut choices.borrow_mut(),
+                        &source,
+                        &query,
+                        &reply,
+                    );
+                    if submitted.take()
+                        && let Some(row) = results.selected_row()
+                    {
+                        results.emit_by_name::<()>("row-activated", &[&row]);
+                    }
+                }
+            ));
         }
     );
     refresh(&search);
     search.connect_changed(refresh);
-    let focus = search.clone();
+    search.connect_stop_search(glib::clone!(
+        #[weak]
+        popup,
+        move |_| popup.popdown()
+    ));
     let keys = gtk::EventControllerKey::new();
     keys.connect_key_pressed(glib::clone!(
         #[weak]
@@ -548,62 +600,121 @@ pub(super) fn pick_link(ui: &Rc<Workspace>, range: std::ops::Range<usize>) {
             glib::Propagation::Stop
         }
     ));
-    focus.add_controller(keys);
-    let choices = results.clone();
-    present(ui, "Insert link", "Insert", &body, move |ui| {
-        let editor = &ui.layout.editor;
-        if editor.session() != session
-            || editor.source().get(range.clone()) != Some(expected.as_str())
-        {
-            return Err("The selected text changed".into());
-        }
-
-        let index = choices
-            .selected_row()
-            .ok_or("Choose a note or enter a title")?
-            .index() as usize;
-        let mut id = options
-            .borrow()
-            .get(index)
-            .ok_or("Choose a target")?
-            .clone();
-        if id.is_empty() {
-            let note = call(
-                &ui.core,
-                json!({"op":"create","kind":"memo","body":search.text().trim()}),
-            )?;
-            id = note["id"].as_str().ok_or("Missing note ID")?.to_owned();
-        }
-        let id = id.parse().map_err(|_| "Invalid target")?;
-        editor.insert_link(range.clone(), &expected, id);
-        ui.save();
-        Ok(())
-    });
-    if let Some(dialog) = ui.window.visible_dialog() {
-        dialog.set_focus(Some(&focus));
-        results.connect_row_activated(glib::clone!(
-            #[weak]
-            dialog,
-            move |_, _| {
-                if let Some(button) = dialog.default_widget().and_downcast::<gtk::Button>() {
-                    button.emit_clicked();
-                }
+    search.add_controller(keys);
+    search.connect_activate(glib::clone!(
+        #[weak]
+        results,
+        move |_| {
+            if waiting.get() {
+                submitted.set(true);
+            } else if let Some(row) = results.selected_row() {
+                results.emit_by_name::<()>("row-activated", &[&row]);
             }
-        ));
-        focus.connect_activate(glib::clone!(
-            #[weak]
-            dialog,
-            move |_| {
-                if let Some(button) = dialog.default_widget().and_downcast::<gtk::Button>() {
-                    button.emit_clicked();
-                }
+        }
+    ));
+    results.connect_row_activated(glib::clone!(
+        #[weak]
+        ui,
+        #[weak]
+        popup,
+        move |_, row| {
+            let editor = &ui.layout.editor;
+            if editor.session() != session
+                || ui.current.borrow()["space"] != source["space"]
+                || ui.current.borrow()["trashed"] == true
+                || editor.source().get(range.clone()) != Some(expected.as_str())
+            {
+                popup.popdown();
+                return;
             }
-        ));
-    }
-    focus.grab_focus();
+            let Some(choice) = usize::try_from(row.index())
+                .ok()
+                .and_then(|i| choices.borrow().get(i).cloned())
+            else {
+                return;
+            };
+            let target = match choice {
+                LinkChoice::Existing(id) => id,
+                LinkChoice::Create(title) => {
+                    let Some(note) = ui.request(json!({
+                        "op": "create",
+                        "kind": "memo",
+                        "space": source["space"],
+                        "body": format!("# {title}")
+                    })) else {
+                        return;
+                    };
+                    let Some(id) = note["id"].as_str() else {
+                        return;
+                    };
+                    id.to_owned()
+                }
+            };
+            if let Ok(id) = target.parse() {
+                editor.insert_link(range.clone(), &expected, id);
+                popup.popdown();
+                ui.save();
+            }
+        }
+    ));
+    editor.show_link_picker(&popup);
+    search.grab_focus();
     if !typed {
-        focus.select_region(0, -1);
+        search.select_region(0, -1);
     }
+}
+
+#[derive(Clone)]
+enum LinkChoice {
+    Create(String),
+    Existing(String),
+}
+
+fn populate_links(
+    ui: &Workspace,
+    results: &gtk::ListBox,
+    choices: &mut Vec<LinkChoice>,
+    source: &Value,
+    query: &str,
+    reply: &Value,
+) {
+    let row = |title: &str, space: &Value, archived: bool| {
+        let item = adw::ActionRow::builder()
+            .title(title)
+            .subtitle(space_name(&ui.status.borrow(), space))
+            .use_markup(false)
+            .title_lines(1)
+            .subtitle_lines(1)
+            .build();
+        if archived {
+            item.add_suffix(&gtk::Label::new(Some("Archived")));
+        }
+        item.set_activatable(true);
+        results.append(&item);
+    };
+    if !query.is_empty() {
+        row(&format!("Create note “{query}”"), &source["space"], false);
+        choices.push(LinkChoice::Create(query.to_owned()));
+    }
+    let first_note = i32::from(!choices.is_empty());
+    let mut hits: Vec<_> = reply["notes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|n| n["id"] != source["id"] && n["trashed"] != true)
+        .collect();
+    hits.sort_by_key(|n| n["archived"] == true);
+    for n in hits.into_iter().take(20) {
+        let Some(id) = n["id"].as_str() else { continue };
+        row(details::title(n), &n["space"], n["archived"] == true);
+        choices.push(LinkChoice::Existing(id.to_owned()));
+    }
+    results.select_row(
+        results
+            .row_at_index(first_note)
+            .or_else(|| results.row_at_index(0))
+            .as_ref(),
+    );
 }
 
 pub(super) fn date(group: &adw::PreferencesGroup, label: &str, value: &Value) -> adw::EntryRow {

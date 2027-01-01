@@ -8,6 +8,7 @@ use gtk::{
 };
 
 pub(super) fn install_style() {
+    checkbox::install();
     let manager = adw::StyleManager::default();
     let provider = gtk::CssProvider::new();
     gtk::style_context_add_provider_for_display(

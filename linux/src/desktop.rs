@@ -907,6 +907,15 @@ impl Workspace {
 
     fn load(self: &Rc<Self>, note: Value) {
         let old = self.current.replace(note.clone());
+        let work = matches!(note["kind"].as_str(), Some("task" | "project"));
+        let was_work = self.layout.editor.has_css_class("cp-work-editor");
+        if work != was_work {
+            if work {
+                self.layout.editor.add_css_class("cp-work-editor");
+            } else {
+                self.layout.editor.remove_css_class("cp-work-editor");
+            }
+        }
         if !note.is_null() && (old["id"] != note["id"] || old["body"] != note["body"]) {
             self.loading.set(true);
             let body = note["body"].as_str().unwrap_or_default();
@@ -917,6 +926,8 @@ impl Workspace {
             }
             self.layout.editor.set_editor(Some(editor));
             self.loading.set(false);
+        } else if work != was_work && !note.is_null() {
+            self.layout.editor.restyle_title();
         }
         if note.is_null() && !old.is_null() {
             self.layout.editor.set_editor(None);
