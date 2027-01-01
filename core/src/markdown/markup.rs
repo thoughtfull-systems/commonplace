@@ -549,7 +549,7 @@ impl Builder<'_> {
 }
 
 /// A label or other short text, parsed as inline markdown.
-fn inline_markdown(text: &str, depth: u8) -> Vec<Inline> {
+pub(crate) fn inline_markdown(text: &str, depth: u8) -> Vec<Inline> {
     match parse_level(text, depth).into_iter().next() {
         Some(
             Block::Paragraph(inlines)
@@ -588,7 +588,7 @@ pub(crate) fn bare_links(text: &str) -> Vec<(Range<usize>, String)> {
     let mut offset = 0;
     let mut rest = text;
     loop {
-        let found = ["https://", "http://", "www."]
+        let found = ["https://", "http://", "www.", "commonplace:note/"]
             .iter()
             .filter_map(|prefix| rest.find(prefix).map(|at| (at, *prefix)))
             .filter(|(at, _)| *at == 0 || !rest[..*at].ends_with(|c: char| c.is_alphanumeric()))
@@ -651,5 +651,47 @@ fn alignment_of(alignment: pulldown_cmark::Alignment) -> Alignment {
         pulldown_cmark::Alignment::Left => Alignment::Left,
         pulldown_cmark::Alignment::Center => Alignment::Center,
         pulldown_cmark::Alignment::Right => Alignment::Right,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn renders_math_diagrams_and_tables() {
+        let body = [
+            "Inline $x^2$.\n\n$$\\int f$$\n\n```math\na+b\n```\n\n",
+            "```mermaid\nflowchart LR\n```\n\n| a | b |\n|---|:-:|\n| 1 | 2 |\n\n",
+            "```table header-columns=1\n- - H\n  - *x*\n```\n",
+        ]
+        .concat();
+        let tree = parse(&body);
+        let Block::Paragraph(first) = &tree[0] else {
+            panic!("{tree:?}")
+        };
+        assert!(
+            first
+                .iter()
+                .any(|i| matches!(i, Inline::Math { display: false, .. }))
+        );
+        assert!(tree.iter().any(|b| matches!(b, Block::Math(_))));
+        assert!(tree.iter().any(|b| matches!(b, Block::Diagram(_))));
+        let tables: Vec<_> = tree
+            .iter()
+            .filter(|b| matches!(b, Block::Table { .. }))
+            .collect();
+        assert_eq!(tables.len(), 2);
+        assert!(matches!(tables[0], Block::Table { header_rows: 1, rows, .. } if rows.len() == 2));
+        let Block::Table { alignments, .. } = tables[0] else {
+            unreachable!()
+        };
+        assert_eq!(alignments, &[Alignment::None, Alignment::Center]);
+        assert!(matches!(
+            tables[1],
+            Block::Table {
+                header_columns: 1,
+                ..
+            }
+        ));
     }
 }

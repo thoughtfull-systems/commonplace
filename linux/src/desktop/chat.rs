@@ -188,7 +188,6 @@ impl Panel {
                 let adj = self.scroll.vadjustment();
                 let follow = adj.upper() - adj.page_size() - adj.value() < 48.;
                 markdown::reply(
-                    ui,
                     panel,
                     if partial.is_empty() {
                         "Working…"
@@ -300,7 +299,7 @@ impl Panel {
             let streaming = busy && index + 1 == turns.len();
             let reply = gtk::Box::new(Vertical, 8);
             if !answer.is_empty() {
-                markdown::reply(ui, &reply, answer);
+                markdown::reply(&reply, answer);
             } else if streaming {
                 reply.append(&paragraph("Working…"));
             }

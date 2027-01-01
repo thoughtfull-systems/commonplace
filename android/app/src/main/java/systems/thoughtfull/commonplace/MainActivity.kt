@@ -123,10 +123,10 @@ private fun ColumnScope.LibraryScreen(library: Library, initialNote: String?, in
     when {
         inboxReview -> InboxReview(library, state) { inboxReview = false }
         settings -> Spaces(library, state, invitation, { status = it }) { settings = false }
-        note != null -> key(note) {
+        note != null -> sessions.SaveableStateProvider("note/$note") {
             val target = noteTarget(note)
             Editor(library, target.id, state, open = { history = history + it },
-                done = { history = history.dropLast(1) }, highlight = target.highlight, chat = { chat = true })
+                done = { sessions.removeState("note/$note"); history = history.dropLast(1) }, highlight = target.highlight, chat = { chat = true })
         }
         hub == "spaced" -> SpacedReview(library, state, null) { hub = "" }
         hub == "trash" -> {

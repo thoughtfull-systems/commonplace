@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 
-use super::body;
+use crate::markdown::body;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ListKey {
@@ -35,6 +35,8 @@ pub struct Edit {
 /// A list command with any changes to numbering and indentation around its primary edit.
 pub struct ListEdit {
     adjustments: Vec<Edit>,
+    /// Adjustments already included in the moved item's replacement text, in source coordinates.
+    moved: Vec<Edit>,
     pub primary: Edit,
 }
 
@@ -65,6 +67,11 @@ impl ListEdit {
         };
         shifted_offset(cursor, original, &self.adjustments)
     }
+
+    pub(crate) fn moved_offset(&self, from: usize, at: usize) -> usize {
+        let from = shifted_offset(from, from, &self.moved);
+        self.cursor() + shifted_offset(at, at, &self.moved) - from
+    }
 }
 
 /// Moves an offset in step with the replacements before its original source position.
@@ -85,6 +92,7 @@ impl From<Edit> for ListEdit {
     fn from(primary: Edit) -> Self {
         Self {
             adjustments: Vec::new(),
+            moved: Vec::new(),
             primary,
         }
     }
@@ -171,6 +179,28 @@ pub(crate) struct Dedented {
 }
 
 impl Dedented {
+    /// Drops the indentation and quote markers of a containing block, retaining the source map.
+    pub(crate) fn container(original: &str, columns: usize) -> Self {
+        let mut text = String::new();
+        let mut lines = Vec::new();
+        let mut from = 0;
+        for line in original.split('\n') {
+            if from > 0 {
+                text.push('\n');
+            }
+            let removed = line
+                .chars()
+                .take(columns)
+                .take_while(|c| matches!(c, ' ' | '\t' | '>'))
+                .map(char::len_utf8)
+                .sum::<usize>();
+            lines.push((text.len(), from, removed));
+            text.push_str(&line[removed..]);
+            from += line.len() + 1;
+        }
+        Self { text, lines }
+    }
+
     pub(crate) fn new(original: &str, indent: usize) -> Self {
         let mut text = String::with_capacity(original.len());
         let mut lines = Vec::new();
@@ -234,6 +264,11 @@ impl Dedented {
         ListEdit {
             adjustments: edit
                 .adjustments
+                .iter()
+                .map(|edit| self.project(edit, base, prefix))
+                .collect(),
+            moved: edit
+                .moved
                 .iter()
                 .map(|edit| self.project(edit, base, prefix))
                 .collect(),
@@ -780,6 +815,7 @@ fn insert_item(
     }
     ListEdit {
         adjustments,
+        moved: Vec::new(),
         primary,
     }
 }
@@ -1030,6 +1066,7 @@ fn move_item(
     let cursor = shifted_offset(at, cursor, &moved);
     ListEdit {
         adjustments,
+        moved,
         primary: Edit {
             cursor,
             range,

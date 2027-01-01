@@ -12,6 +12,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -110,9 +112,11 @@ fun NewNote(
 @Composable
 fun NotePicker(
     library: Library, status: Status, title: String, exclude: String,
-    kind: String? = null, space: String? = null, cancel: () -> Unit, choose: (Note) -> Unit,
+    kind: String? = null, space: String? = null, createLink: Boolean = false, initialQuery: String = "", cancel: () -> Unit, choose: (Note) -> Unit,
 ) {
-    var query by rememberSaveable { mutableStateOf("") }
+    val search = remember { FocusRequester() }
+    var query by rememberSaveable { mutableStateOf(initialQuery) }
+    val create = rememberAction()
     var matches by remember { mutableStateOf<List<Note>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(query, status.generation) {
@@ -128,13 +132,15 @@ fun NotePicker(
         }
     }
     AlertDialog(
-        onDismissRequest = cancel,
+        onDismissRequest = { if (!create.busy) cancel() },
         title = { Text(title) },
         text = {
             Column {
-                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(),
+                if (createLink) LaunchedEffect(Unit) { search.requestFocus() }
+                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().focusRequester(search),
                     singleLine = true, placeholder = { Text("Search by title or text") })
                 Spacer(Modifier.height(10.dp))
+                create.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 val rows = matches
                 when {
                     error != null -> Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)
@@ -142,7 +148,7 @@ fun NotePicker(
                     rows.isEmpty() -> Text("No matching notes")
                     else -> LazyColumn(Modifier.heightIn(max = 320.dp)) {
                         items(rows, key = { it.id }) { note ->
-                            Column(Modifier.fillMaxWidth().clickable { choose(note) }.padding(vertical = 10.dp)) {
+                            Column(Modifier.fillMaxWidth().clickable(enabled = !create.busy) { choose(note) }.padding(vertical = 10.dp)) {
                                 Text(note.displayTitle, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 Label(note.kind.caption() + "  ·  " + status.spaceName(note.space))
                             }
@@ -152,7 +158,12 @@ fun NotePicker(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = cancel) { Text("Cancel") } },
+        confirmButton = {
+            if (createLink && query.isNotBlank()) TextButton(enabled = !create.busy, onClick = {
+                create { choose(library.create("memo", query.trim())) }
+            }) { Text("Create and link") }
+        },
+        dismissButton = { TextButton(enabled = !create.busy, onClick = cancel) { Text("Cancel") } },
     )
 }
 

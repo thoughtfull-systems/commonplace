@@ -16,7 +16,9 @@ use serde_json::{Value, json};
 mod capture;
 mod chart;
 mod chat;
+mod checkbox;
 mod details;
+mod editor_widget;
 mod files;
 mod forms;
 mod inbox;
@@ -26,6 +28,7 @@ mod markdown;
 mod pdf;
 mod review;
 mod spaces;
+mod tables;
 #[cfg(test)]
 mod tests;
 mod tray;
@@ -459,13 +462,6 @@ impl Workspace {
                 ui.layout.list.grab_focus();
             }
         ));
-        l.note_preview_tab.connect_toggled(glib::clone!(
-            #[weak]
-            ui,
-            move |tab| if tab.is_active() {
-                markdown::render(&ui);
-            }
-        ));
         l.list.connect_row_activated(glib::clone!(
             #[weak]
             ui,
@@ -500,12 +496,53 @@ impl Workspace {
                 }
             }
         ));
-        l.editor.buffer().connect_changed(glib::clone!(
+        action(
+            w,
+            "open-link",
+            &["<Ctrl>o"],
+            glib::clone!(
+                #[weak]
+                ui,
+                move || {
+                    if !ui.layout.editor.is_focus() || !ui.layout.editor.follow_link_at_caret() {
+                        let _ =
+                            gtk::prelude::WidgetExt::activate_action(&ui.window, "win.find", None);
+                    }
+                }
+            ),
+        );
+        l.editor.connect_open_link(glib::clone!(
             #[weak]
             ui,
-            move |buffer| {
+            move |target| {
+                use commonplace_core::markdown::editing::LinkTarget;
+                match target {
+                    LinkTarget::Note(id) => ui.visit(&id.to_string()),
+                    LinkTarget::NoteFragment(id, fragment) => ui.visit(&format!("{id}#{fragment}")),
+                    LinkTarget::Web(url) => {
+                        if let Some(id) = url.strip_prefix("commonplace:note/") {
+                            ui.visit(id);
+                        } else if url.starts_with("http://") || url.starts_with("https://") {
+                            gtk::UriLauncher::new(&url).launch(
+                                Some(&ui.window),
+                                None::<&gio::Cancellable>,
+                                |_| {},
+                            );
+                        }
+                    }
+                }
+            }
+        ));
+        l.editor.connect_pick_link(glib::clone!(
+            #[weak]
+            ui,
+            move |range| forms::pick_link(&ui, range)
+        ));
+        l.editor.connect_edited(glib::clone!(
+            #[weak]
+            ui,
+            move || {
                 if !ui.loading.get() {
-                    layout::style_title(buffer);
                     ui.layout.save_status.set_label("Editing…");
                     ui.dirty.set(true);
                     ui.save_after
@@ -823,9 +860,7 @@ impl Workspace {
     fn focus_editor(&self) {
         if !self.current.borrow().is_null() {
             self.layout.pages.set_visible_child_name("note");
-            if self.layout.note_pane.is_visible() && self.layout.note_preview_tab.is_active() {
-                self.layout.note_preview_tab.grab_focus();
-            } else if self.layout.note_pane.is_visible() {
+            if self.layout.note_pane.is_visible() {
                 self.layout.editor.grab_focus();
             } else {
                 self.layout.file_notes_toggle.grab_focus();
@@ -835,27 +870,35 @@ impl Workspace {
 
     fn load(self: &Rc<Self>, note: Value) {
         let old = self.current.replace(note.clone());
-        if old["id"] != note["id"] {
-            self.layout.note_write_tab.set_active(true);
-        }
         if !note.is_null() && (old["id"] != note["id"] || old["body"] != note["body"]) {
             self.loading.set(true);
-            let b = self.layout.editor.buffer();
-            b.begin_irreversible_action();
-            b.set_text(note["body"].as_str().unwrap_or_default());
-            b.end_irreversible_action();
-            layout::style_title(&b);
-            b.place_cursor(&b.start_iter());
-            self.layout
-                .editor
-                .scroll_to_iter(&mut b.start_iter(), 0.0, true, 0.0, 0.0);
-            self.loading.set(false);
-            if old["id"] != note["id"] && markdown::opens_in_preview(&note) {
-                self.layout.note_preview_tab.set_active(true);
-            } else if self.layout.note_preview_tab.is_active() {
-                markdown::render(self);
+            let body = note["body"].as_str().unwrap_or_default();
+            let mut editor = editor_widget::draft(body);
+            if old["id"] == note["id"] {
+                let selection = self.layout.editor.selection();
+                editor.select(selection.anchor, selection.head);
             }
+            self.layout.editor.set_editor(Some(editor));
+            self.loading.set(false);
         }
+        if note.is_null() && !old.is_null() {
+            self.layout.editor.set_editor(None);
+        } else if !note.is_null() {
+            self.refresh_editor_resources(true);
+        }
+    }
+
+    fn refresh_editor_resources(&self, reload: bool) {
+        let body = self.layout.editor.source();
+        let names = if body.contains("[[") || body.contains("commonplace:note/") {
+            commonplace_core::markdown::editor::titles(&body, |id| {
+                call(&self.core, json!({"op":"get","id":id})).ok()
+            })
+        } else {
+            Default::default()
+        };
+        self.layout.editor.set_titles(names.clone());
+        markdown::load_media(self, &names, reload);
     }
 
     fn save(&self) -> bool {
@@ -865,13 +908,14 @@ impl Workspace {
         }
         let current = self.current.borrow();
         let request = json!({"op":"edit","id":current["id"], "expected":current["version"],
-            "body":text(&self.layout.editor)});
+            "body":self.layout.editor.source()});
         drop(current);
         if let Some(note) = self.request(request) {
             self.dirty.set(false);
             self.layout.save_status.set_label("Saved");
             self.layout.recover.set_visible(false);
             *self.current.borrow_mut() = note;
+            self.refresh_editor_resources(false);
             true
         } else {
             self.layout.save_status.set_label("Unsaved");
@@ -905,7 +949,7 @@ impl Workspace {
                     if choice == "copy"
                         && ui
                             .request(json!({
-                                "op":"capture","body":text(&ui.layout.editor)
+                                "op":"capture","body":ui.layout.editor.source()
                             }))
                             .is_none()
                     {

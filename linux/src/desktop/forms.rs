@@ -367,8 +367,7 @@ fn new_note(ui: &Rc<Workspace>, project: Option<Value>) {
             ui.reload(None);
         } else if let Some(id) = note["id"].as_str() {
             ui.visit(id);
-            let buffer = ui.layout.editor.buffer();
-            buffer.place_cursor(&buffer.end_iter());
+            ui.layout.editor.end();
         }
         Ok(())
     });
@@ -429,57 +428,182 @@ pub(super) fn move_note(ui: &Rc<Workspace>) {
 }
 
 pub(super) fn link(ui: &Rc<Workspace>) {
-    if !ui.save() {
-        return;
-    }
+    pick_link(ui, ui.layout.editor.link_bounds());
+}
+
+pub(super) fn pick_link(ui: &Rc<Workspace>, range: std::ops::Range<usize>) {
     let source = ui.current.borrow().clone();
-    if source.is_null() || source["trashed"] == true {
+    if source.is_null() || source["trashed"] == true || !ui.save() {
         return;
     }
     if ui.layout.file_notes_toggle.is_visible() {
         ui.layout.file_notes_toggle.set_active(true);
     }
-    let body = gtk::Box::new(Vertical, 12);
-    let all = notes(ui);
-    let candidates = all
-        .iter()
-        .filter(|n| n["id"] != source["id"])
-        .map(|n| note_option(ui, n));
-    let target = Picker::new(&group(&body), "Link to", candidates, &Value::Null);
-    if target.ids.is_empty() {
-        ui.toast("Create another note to link to first");
+    let editor = &ui.layout.editor;
+    let session = editor.session();
+    let text = editor.source();
+    let Some(expected) = text.get(range.clone()).map(str::to_owned) else {
         return;
-    }
-    present(ui, "Insert link", "Insert", &body, move |ui| {
-        if ui.current.borrow()["id"] != source["id"] {
-            return Err("The selected note changed".into());
+    };
+    let typed = expected.starts_with("[[");
+    let label = if typed {
+        expected
+            .strip_prefix("[[")
+            .and_then(|v| v.strip_suffix("]]"))
+            .unwrap_or_default()
+    } else {
+        &expected
+    };
+
+    let body = gtk::Box::new(Vertical, 10);
+    let search = gtk::SearchEntry::builder()
+        .placeholder_text("Find or create a note")
+        .build();
+    search.set_text(label);
+    body.append(&search);
+    let results = gtk::ListBox::new();
+    results.add_css_class("boxed-list");
+    let scroller = layout::scroll(&results);
+    scroller.set_min_content_height(240);
+    body.append(&scroller);
+    let options = Rc::new(RefCell::new(Vec::<String>::new()));
+    let refresh = glib::clone!(
+        #[weak]
+        ui,
+        #[weak]
+        results,
+        #[strong]
+        options,
+        #[strong]
+        source,
+        move |entry: &gtk::SearchEntry| {
+            results.remove_all();
+            let mut ids = options.borrow_mut();
+            ids.clear();
+            let query = entry.text();
+            let Some(response) = ui.request(json!({"op":"list","view":"all","query":query.trim()}))
+            else {
+                return;
+            };
+            for n in response["notes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|n| n["id"] != source["id"] && n["trashed"] != true)
+                .take(50)
+            {
+                let Some(id) = n["id"].as_str() else { continue };
+                let (_, name) = note_option(&ui, n);
+                let row = gtk::Label::builder()
+                    .label(name)
+                    .xalign(0.0)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .build();
+                layout::inset(&row, 10, 10);
+                results.append(&row);
+                ids.push(id.to_owned());
+            }
+            if !query.trim().is_empty() {
+                let row = gtk::Label::builder()
+                    .label(format!("Create “{}”", query.trim()))
+                    .xalign(0.0)
+                    .wrap(true)
+                    .build();
+                layout::inset(&row, 10, 10);
+                results.append(&row);
+                ids.push(String::new());
+            }
+            results.select_row(results.row_at_index(0).as_ref());
         }
-        let target = target.value();
-        let id = target.as_str().ok_or("Choose a note")?;
-        let buffer = ui.layout.editor.buffer();
-        buffer.begin_user_action();
-        let label = if let Some((mut start, mut end)) = buffer.selection_bounds() {
-            let text = buffer.text(&start, &end, true).to_string();
-            buffer.delete(&mut start, &mut end);
-            text
-        } else {
-            String::new()
-        };
-        let link = if label.trim().is_empty() {
-            format!("[[{id}]]")
-        } else {
-            let label = label
-                .replace('\\', "\\\\")
-                .replace('[', "\\[")
-                .replace(']', "\\]");
-            format!("[{label}](commonplace:note/{id})")
-        };
-        buffer.insert_at_cursor(&link);
-        buffer.end_user_action();
+    );
+    refresh(&search);
+    search.connect_changed(refresh);
+    let focus = search.clone();
+    let keys = gtk::EventControllerKey::new();
+    keys.connect_key_pressed(glib::clone!(
+        #[weak]
+        results,
+        #[upgrade_or]
+        glib::Propagation::Proceed,
+        move |_, key, _, _| {
+            let step = match key {
+                gtk::gdk::Key::Up => -1,
+                gtk::gdk::Key::Down => 1,
+                _ => return glib::Propagation::Proceed,
+            };
+            let at = results.selected_row().map_or(0, |r| r.index());
+            if let Some(row) = results.row_at_index(at + step) {
+                results.select_row(Some(&row));
+                if let Some(scroll) = results
+                    .ancestor(gtk::ScrolledWindow::static_type())
+                    .and_downcast::<gtk::ScrolledWindow>()
+                    && let Some(bounds) = row.compute_bounds(&results)
+                {
+                    scroll.vadjustment().clamp_page(
+                        f64::from(bounds.y()),
+                        f64::from(bounds.y() + bounds.height()),
+                    );
+                }
+            }
+            glib::Propagation::Stop
+        }
+    ));
+    focus.add_controller(keys);
+    let choices = results.clone();
+    present(ui, "Insert link", "Insert", &body, move |ui| {
+        let editor = &ui.layout.editor;
+        if editor.session() != session
+            || editor.source().get(range.clone()) != Some(expected.as_str())
+        {
+            return Err("The selected text changed".into());
+        }
+
+        let index = choices
+            .selected_row()
+            .ok_or("Choose a note or enter a title")?
+            .index() as usize;
+        let mut id = options
+            .borrow()
+            .get(index)
+            .ok_or("Choose a target")?
+            .clone();
+        if id.is_empty() {
+            let note = call(
+                &ui.core,
+                json!({"op":"create","kind":"memo","body":search.text().trim()}),
+            )?;
+            id = note["id"].as_str().ok_or("Missing note ID")?.to_owned();
+        }
+        let id = id.parse().map_err(|_| "Invalid target")?;
+        editor.insert_link(range.clone(), &expected, id);
         ui.save();
-        ui.refresh(true);
         Ok(())
     });
+    if let Some(dialog) = ui.window.visible_dialog() {
+        dialog.set_focus(Some(&focus));
+        results.connect_row_activated(glib::clone!(
+            #[weak]
+            dialog,
+            move |_, _| {
+                if let Some(button) = dialog.default_widget().and_downcast::<gtk::Button>() {
+                    button.emit_clicked();
+                }
+            }
+        ));
+        focus.connect_activate(glib::clone!(
+            #[weak]
+            dialog,
+            move |_| {
+                if let Some(button) = dialog.default_widget().and_downcast::<gtk::Button>() {
+                    button.emit_clicked();
+                }
+            }
+        ));
+    }
+    focus.grab_focus();
+    if !typed {
+        focus.select_region(0, -1);
+    }
 }
 
 pub(super) fn date(group: &adw::PreferencesGroup, label: &str, value: &Value) -> adw::EntryRow {

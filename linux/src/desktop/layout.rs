@@ -229,7 +229,7 @@ pub(super) struct Layout {
     view_tabs: gtk::Box,
     pub panel: details::Panel,
     pub list: gtk::ListBox,
-    pub editor: gtk::TextView,
+    pub editor: editor_widget::EditorWidget,
     pub save_status: gtk::Label,
     pub toasts: adw::ToastOverlay,
     pub empty_button: gtk::Button,
@@ -237,7 +237,6 @@ pub(super) struct Layout {
     pub rendered_view: Cell<&'static str>,
     stack: gtk::Stack,
     empty: adw::StatusPage,
-    heading: gtk::Label,
     pub filters: gtk::Box,
     pub search_open: Cell<bool>,
     task_tools: gtk::Box,
@@ -246,10 +245,6 @@ pub(super) struct Layout {
     pub chart_host: gtk::Box,
     pub chart_toggle: gtk::Button,
     pub chart_open: Cell<bool>,
-    pub note_view: gtk::Stack,
-    pub note_preview: gtk::Box,
-    pub note_preview_tab: gtk::ToggleButton,
-    pub note_write_tab: gtk::ToggleButton,
     pub file_preview: files::ImagePreview,
     pub pdf_viewer: pdf::Viewer,
     pub file_notes_toggle: gtk::ToggleButton,
@@ -537,7 +532,6 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
     let toolbar = adw::HeaderBar::new();
     toolbar.add_css_class("classic-chrome");
     toolbar.set_title_widget(Some(&label(TITLE, "title")));
-    let heading = label("", "classic-title");
     let panel_controls = details::Panel::new();
     toolbar.pack_start(&panel_controls.back);
     let file_notes_toggle = gtk::ToggleButton::builder()
@@ -552,11 +546,16 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
             .action_name("win.chat")
             .build(),
     );
-    let editor = editor("Markdown body");
+    let editor = editor_widget::EditorWidget::default();
+    editor.add_css_class("cp-note-editor");
+    editor.set_hexpand(true);
+    editor.set_vexpand(true);
+    editor.update_property(&[gtk::accessible::Property::Label("Markdown body")]);
     let page = gtk::Box::new(Vertical, 0);
     let doc = gtk::Box::new(Vertical, 12);
-    inset(&doc, 18, 20);
-    doc.append(&heading);
+    doc.set_hexpand(true);
+    doc.set_margin_top(20);
+    doc.set_margin_bottom(8);
     let metadata = label("", "secondary");
     doc.append(&metadata);
     let file_preview = files::ImagePreview::with_size(1920, 1920);
@@ -605,56 +604,32 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
     pdf_viewer
         .widget
         .connect_visible_notify(move |_| update_placeholder(()));
-    let edit_tools = gtk::Box::new(Horizontal, 8);
-    let preview_modes = gtk::Box::new(Horizontal, 0);
-    preview_modes.add_css_class("memo-modes");
-    let write_tab = gtk::ToggleButton::with_label("Markdown");
-    let note_preview_tab = gtk::ToggleButton::with_label("Preview");
-    note_preview_tab.set_group(Some(&write_tab));
-    write_tab.set_active(true);
-    preview_modes.append(&write_tab);
-    preview_modes.append(&note_preview_tab);
-    edit_tools.append(&preview_modes);
-    let push = gtk::Box::new(Horizontal, 0);
-    push.set_hexpand(true);
-    edit_tools.append(&push);
-    edit_tools.append(&command(
-        "Insert link",
-        "insert-link-symbolic",
-        "win.insert-link",
-        "classic-outline",
-    ));
-    doc.append(&edit_tools);
-    let note_view = gtk::Stack::new();
-    note_view.add_named(&scroll(&editor), Some("markdown"));
-    let note_preview = gtk::Box::new(Vertical, 14);
-    inset(&note_preview, 18, 18);
-    // Let the article scroll at its natural height. A minimum-height viewport
-    // otherwise collapses shrinkable pictures to make room for the text.
-    let viewport = gtk::Viewport::builder()
-        .vscroll_policy(gtk::ScrollablePolicy::Natural)
-        .child(&note_preview)
+    let writing = scroll(&editor);
+    writing.add_css_class("classic-panel");
+    doc.append(&writing);
+    doc.append(&panel_controls.related);
+
+    // The note and its links share the middle four of six columns. In compact
+    // windows the empty columns collapse to leave just the document margins.
+    let column = gtk::Grid::builder().column_homogeneous(true).build();
+    column.attach(&gtk::Box::new(Horizontal, 0), 0, 0, 1, 1);
+    column.attach(&doc, 1, 0, 4, 1);
+    column.attach(&gtk::Box::new(Horizontal, 0), 5, 0, 1, 1);
+    // Use the pane's own width so the column also adapts beside a PDF or Chat.
+    let adaptive = adw::BreakpointBin::builder()
+        .child(&column)
+        .width_request(190)
+        .height_request(120)
+        .vexpand(true)
         .build();
-    note_view.add_named(&scroll(&viewport), Some("preview"));
-    note_view.add_css_class("classic-panel");
-    doc.append(&note_view);
-    write_tab.connect_toggled(glib::clone!(
-        #[weak]
-        note_view,
-        move |tab| {
-            if tab.is_active() {
-                note_view.set_visible_child_name("markdown");
-            }
-        }
-    ));
-    let clamp = adw::Clamp::builder()
-        .maximum_size(818)
-        .tightening_threshold(700)
-        .child(&doc)
-        .build();
+    let reading =
+        adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 860sp").unwrap());
+    reading.add_setter(&column, "column-homogeneous", Some(&false.to_value()));
+    reading.add_setter(&doc, "margin-start", Some(&14.to_value()));
+    reading.add_setter(&doc, "margin-end", Some(&14.to_value()));
+    adaptive.add_breakpoint(reading);
     let note_pane = gtk::Box::new(Vertical, 0);
-    note_pane.append(&clamp);
-    note_pane.append(&panel_controls.related);
+    note_pane.append(&adaptive);
     let note_split = gtk::Paned::builder()
         .orientation(Horizontal)
         .start_child(&file_pane)
@@ -840,7 +815,6 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
             empty_button,
             stack: results,
             empty,
-            heading,
             filters,
             search_open: Cell::default(),
             task_tools,
@@ -849,10 +823,6 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
             chart_host,
             chart_toggle,
             chart_open: Cell::new(true),
-            note_view,
-            note_preview,
-            note_preview_tab,
-            note_write_tab: write_tab,
             file_preview,
             pdf_viewer,
             file_notes_toggle,
@@ -1163,7 +1133,6 @@ impl Layout {
                 .as_ref(),
         );
         if !note.is_null() {
-            self.heading.set_label(details::title(note));
             self.save_status.set_label("Saved");
             let words = note["body"]
                 .as_str()

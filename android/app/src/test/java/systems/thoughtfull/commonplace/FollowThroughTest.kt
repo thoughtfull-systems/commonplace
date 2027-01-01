@@ -16,9 +16,8 @@ class FollowThroughTest {
         val directory = data.newFolder()
         val (source, target) = Library(directory).use { app ->
             val memo = app.capture("# Garden plan")
-            val draft = TextFieldValue("See garden notes", TextRange(4, 10)).withLink(memo)
-            assertEquals("See [garden](${memo.uri}) notes", draft.text)
-            val source = app.create("memo", draft.text)
+            // Older clients stored explicit labels as Markdown links.
+            val source = app.create("memo", "See [garden](${memo.uri}) notes")
             assertFalse(source.inbox)
             assertEquals(listOf(memo.id), source.links)
             val task = app.convert(memo.id, "task")

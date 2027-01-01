@@ -36,15 +36,20 @@ Select **Start Inbox review** on Linux (**Ctrl+I**) or **Inbox** in the Android 
 
 The **Memos**, **Tasks**, and **Journals** tabs each take up the full window. Open a note to read or edit it and use **Back** to return to the list.
 
-- **Memos** is for writing, search and links. Switch between **Markdown** and **Preview** in the note itself (**Ctrl+P** on Linux). The preview supports lists, checkboxes, pipe tables, fenced `table` blocks, math and Mermaid.
+- **Memos** is for writing, search and links. The live editor reveals Markdown syntax as you move through formatted text. On Android, **Preview** also renders tables, formulas and Mermaid diagrams.
+
+While editing, type `[[` to find or create a note. With text selected, type `[[` to keep those words as the label. Unlabeled links show the current title. On Linux, click to follow a link, Ctrl+click to edit it, or press Ctrl+O at the caret. Alt+Left returns to the same passage.
+
+Enter continues a list, Tab and Shift+Tab change indentation, and Alt+Up or Alt+Down moves an item with its children. In the main editor Ctrl+Enter moves an item down and Ctrl+Shift+Enter moves it up. In a quote, Enter leaves one level and Shift+Enter continues it. Click a task box to check it without moving the caret. Select text and type a delimiter to wrap it, or type `>` to quote selected lines. Undo and redo include the selection.
+
 - **Tasks** opens in **Do** for available work. Open **Plan** to clarify projects without a next action or notes you’ve queued for planning. Use **All tasks** for browsing and **Series** for recurrence templates.
 - **Journals** opens the combined entry timeline. Narrow it by journal or date, open the journal list to see definitions, or add a journal or entry. Both clients can chart measurements or counts for a selected journal.
 
 ## Clip articles, YouTube videos and PDFs from Firefox
 
-Click the [Firefox Web Clipper](firefox/README.md) on Linux to save the current article and its images directly to **Memos**. Open the clip on Linux or a paired Android device to read it in Preview, follow the source link or edit the Markdown. Select an inline image to open its file note. Choose **Make standalone image** to keep it separately when you trash the article.
+Click the [Firefox Web Clipper](firefox/README.md) on Linux to save the current article and its images directly to **Memos**. Open the clip on Linux or a paired Android device to read it, follow the source link or edit the Markdown. Select an inline image to open its file note. Choose **Make standalone image** to keep it separately when you trash the article.
 
-On a YouTube watch page or Short, click the clipper to save the video details and a searchable transcript in **Memos**. In **Preview** on Linux or Android, select a timestamp to open the video at that point. If captions are unavailable, the **!** badge and the saved note tell you the transcript is missing.
+On a YouTube watch page or Short, click the clipper to save the video details and a searchable transcript in **Memos**. In the live editor on Linux or **Preview** on Android, select a timestamp to open the video at that point. If captions are unavailable, the **!** badge and the saved note tell you the transcript is missing.
 
 For a web PDF, open the document in Firefox and click the same button. If the badge shows **?**, click again and allow downloads from that site. The clipper saves the PDF and its source link as one file note in the default space, outside Inbox. Open it in **Memos** on Linux or Android to read and highlight it. Web PDFs can be up to 32 MiB. For a downloaded PDF, open it in Firefox and click the clipper. The Linux host copies the file directly, keeps the filename and leaves the local path out of the synced note.
 

@@ -42,7 +42,7 @@ Production uses `systems.thoughtfull.commonplace.next` and can run alongside Com
 - **Save memo** writes to the device's default space even if you were browsing another space. This works offline. The first line supplies the title.
 - Tap **Inbox** in the bottom tab bar for a full-screen pass through the queue, one note at a time. Edit the Markdown and choose Memo, Task or Project. Set the work fields before tapping **Process**, **Skip**, **Archive**, or **Trash** to advance. **Exit** saves changes to the current item, leaves it queued, and returns to your workspace.
 - **Memos → New memo** and **Tasks → New work** create notes outside Inbox in the capture default. In a project, **Add task** creates the task in the project’s space.
-- Memos autosave Markdown. Choose **Preview** for rendered formatting, list tables, math, and Mermaid. Enter continues Markdown lists, including inside a list table. If a peer changed the note while you were typing, **Save a copy in Inbox** preserves the draft. **More → Trash** opens trashed notes.
+- Memos autosave Markdown. The editor hides Markdown punctuation until the caret touches it. Tap checklist boxes to toggle them. The keyboard row includes indentation, item movement, formatting, undo and redo. Choose **Preview** for tables, math, and Mermaid. Enter continues Markdown lists, including inside a list table. If a peer changed the note while you were typing, **Save a copy in Inbox** preserves the draft. **More → Trash** opens trashed notes.
 
 ## Web articles, YouTube videos and PDFs
 
@@ -83,7 +83,7 @@ The space shows the number of distinct files available offline. A confirmed back
 
 ## Link and move notes
 
-In the editor, select text and tap **Insert link** to use the selection as a Markdown link label. Without a selection, the editor inserts a wikilink whose preview uses the target’s current title. Follow **Links** or **Backlinks** below the body, then use Android Back to return. **Copy link** puts the stable note URI on the clipboard.
+Type `[[` or tap **Insert link** to search for a note or create one. Select text first to give the link a label. An unlabeled link shows its target’s current title. Tap a link to follow it and use Android Back to return. Long-press to edit the source. **Copy link** puts the stable note URI on the clipboard.
 
 **Actions** lets you convert a memo to a task or project, promote a task to a project, or return a note to Inbox. Conversions preserve the ID, body and referring links. **Move to space** preserves those links too. Moving a project takes all its tasks along. To move a task separately, first clear its project under **Edit details**. A device missing the destination space will show the link as unavailable.
 

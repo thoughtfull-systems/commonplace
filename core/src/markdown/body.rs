@@ -48,6 +48,9 @@ pub(crate) fn code_ranges(body: &str) -> Vec<Range<usize>> {
 
 /// Every wikilink and embed in `body`, in order, outside code.
 pub fn wikilinks(body: &str) -> Vec<WikiLink> {
+    if !body.contains("[[") {
+        return Vec::new();
+    }
     let code = code_ranges(body);
     let in_code = |at: usize| code.iter().any(|r| r.contains(&at));
     let bytes = body.as_bytes();
@@ -273,6 +276,7 @@ fn pair_marks(runs: Vec<MarkRun>) -> Vec<MarkedSpan> {
 /// Where the text of a table's column sits in its cells, as a pipe table's delimiter row says.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "mobile", derive(uniffi::Enum))]
 pub enum Alignment {
     /// The delimiter row says nothing, so the text sits at the start.
     #[default]
@@ -377,4 +381,214 @@ fn cell_text(content: &str, range: Range<usize>) -> String {
         out.push_str(&line[spaces.min(indent)..]);
     }
     out.trim_end().to_owned()
+}
+
+/// The source of a cell's text in the list table with `content`, as a byte range of `content`, past
+/// the cell's marker: the cell at `row` and `column`, or, through `nested`, a cell of a table
+/// inside it. Each step of `nested` picks one of the valid list tables in the cell before it,
+/// counting from 0, then a row and a column of that table. `None` when the table has no such cell,
+/// such as an empty cell that pads a short row.
+pub fn table_cell_source(
+    content: &str,
+    row: usize,
+    column: usize,
+    nested: &[(usize, usize, usize)],
+) -> Option<Range<usize>> {
+    let item = cell_items(content)?.get(row)?.get(column)?.clone();
+    let cell = cell_text(content, item.clone());
+    let source = |range: Range<usize>| {
+        cell_offset(content, item.clone(), range.start)
+            ..cell_offset(content, item.clone(), range.end)
+    };
+    let Some(&(table, inner_row, inner_column)) = nested.first() else {
+        return Some(source(0..cell.len()));
+    };
+    let block = super::editing::drawings(&cell)
+        .into_iter()
+        .filter(|drawn| matches!(drawn.drawing, super::editing::Drawing::Table(_)))
+        .nth(table)?
+        .range;
+    let inner =
+        super::editing::table_cell_in_body(&cell, block, inner_row, inner_column, &nested[1..])?;
+    Some(source(inner))
+}
+
+/// The offset in `content` of byte `at` of the text that `cell_text` gives for the item at
+/// `range`, which drops the item's marker and its continuation lines' indentation.
+fn cell_offset(content: &str, range: Range<usize>, at: usize) -> usize {
+    let line_start = content[..range.start].rfind('\n').map_or(0, |i| i + 1);
+    let marker = content[range.clone()]
+        .chars()
+        .next()
+        .map_or(0, char::len_utf8);
+    let indent = range.start - line_start + marker + 1;
+    let after_marker = range.start + marker;
+    let first =
+        (after_marker + usize::from(content[after_marker..].starts_with(' '))).min(range.end);
+    // Walk the item's lines as `cell_text` does, counting the bytes it keeps.
+    let mut kept = 0;
+    let mut line = first;
+    for (index, text) in content[first..range.end].split('\n').enumerate() {
+        let removed = if index == 0 {
+            0
+        } else {
+            (text.len() - text.trim_start_matches(' ').len()).min(indent)
+        };
+        let length = text.len() - removed;
+        if at <= kept + length {
+            return line + removed + (at - kept);
+        }
+        kept += length + 1;
+        line += text.len() + 1;
+    }
+    range.end
+}
+
+/// Carry validated Commonplace IDs by value through layout callbacks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct Id([u8; 26]);
+
+impl std::str::FromStr for Id {
+    type Err = ();
+    fn from_str(s: &str) -> Result<Self, ()> {
+        if !crate::storage::valid_id(s) {
+            return Err(());
+        }
+        Ok(Self(s.as_bytes().try_into().map_err(|_| ())?))
+    }
+}
+
+impl std::fmt::Display for Id {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(std::str::from_utf8(&self.0).expect("ASCII identifier"))
+    }
+}
+
+/// The editor resolves fragments separately while Preview retains the full address.
+pub struct EditorLink {
+    pub range: Range<usize>,
+    pub embed: bool,
+    pub target: Id,
+    pub fragment: Option<String>,
+    pub label: Option<String>,
+}
+
+pub fn editor_links(text: &str) -> Vec<EditorLink> {
+    let mut found: Vec<_> = wikilinks(text)
+        .into_iter()
+        .filter_map(|link| {
+            let (id, fragment) = link
+                .target
+                .split_once('#')
+                .map_or((link.target.as_str(), None), |(id, f)| {
+                    (id, Some(f.to_owned()))
+                });
+            Some(EditorLink {
+                range: link.range,
+                embed: link.embed,
+                target: id.trim().parse().ok()?,
+                fragment,
+                label: link.label,
+            })
+        })
+        .collect();
+    // Preview and the live editor both accept local file notes in Markdown
+    // image syntax. External URLs remain literal and never trigger a download.
+    if text.contains("![") && text.contains("commonplace:note/") {
+        for (event, range) in Parser::new_ext(text, options()).into_offset_iter() {
+            if let Event::Start(Tag::Image { dest_url, .. }) = event
+                && let Some(target) = note_uri_target(&dest_url)
+                && !found
+                    .iter()
+                    .any(|l| l.range.start < range.end && range.start < l.range.end)
+            {
+                let label = text[range.clone()]
+                    .strip_prefix("![")
+                    .and_then(|alt| alt.split_once(']'))
+                    .map(|(alt, _)| alt.to_owned())
+                    .filter(|alt| !alt.is_empty());
+                found.push(EditorLink {
+                    range,
+                    target,
+                    embed: true,
+                    fragment: None,
+                    label,
+                });
+            }
+        }
+        found.sort_by_key(|l| l.range.start);
+    }
+    found
+}
+
+pub fn note_uri_target(uri: &str) -> Option<Id> {
+    uri.strip_prefix("commonplace:note/")?
+        .split('#')
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// Escapes a label so that a wikilink holds it exactly.
+pub fn escape_label(label: &str) -> String {
+    let mut out = String::with_capacity(label.len());
+    for c in label.chars() {
+        match c {
+            '\\' | ']' | '|' => {
+                out.push('\\');
+                out.push(c);
+            }
+            '\n' | '\r' => out.push(' '),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// The wikilink an editor inserts: the target's canonical identifier, and the owner's selection,
+/// if any, as its label.
+pub fn wikilink(target: Id, label: Option<&str>) -> String {
+    match label {
+        Some(label) => format!("[[{target}|{}]]", escape_label(label)),
+        None => format!("[[{target}]]"),
+    }
+}
+
+#[cfg(test)]
+mod table_tests {
+    use super::*;
+    #[test]
+    fn reads_list_tables() {
+        let content =
+            "- - Step\n  - Notes\n- - Install\n  - Download.\n\n    Then check.\n- - Only\n";
+        let table = list_table("table header-columns=1 width=9", content).unwrap();
+        assert_eq!((table.header_rows, table.header_columns), (1, 1));
+        assert_eq!(table.rows[1][1], "Download.\n\nThen check.");
+        assert_eq!(table.rows[2], vec!["Only".to_owned(), String::new()]);
+        assert_eq!(list_table("table", "just text"), None);
+        // A row's label before its cells is ignored.
+        let labeled = list_table(
+            "table",
+            "- row1\n  - this\n  - that\n- row2\n  - a\n  - b\n",
+        );
+        assert_eq!(labeled.unwrap().rows, [["this", "that"], ["a", "b"]]);
+        assert_eq!(list_table("table", "- row1\n- row2\n"), None);
+    }
+
+    #[test]
+    fn finds_cells_in_the_source() {
+        let content = concat!(
+            "- r1\n  - a\n  - b\n\n    more\n- r2\n  - c\n",
+            "  - ```table\n    - x\n      - inner\n      - last\n    ```\n",
+        );
+        let at = |row, column, nested: &[(usize, usize, usize)]| {
+            table_cell_source(content, row, column, nested).map(|range| &content[range])
+        };
+        assert_eq!(at(0, 1, &[]), Some("b\n\n    more"));
+        assert_eq!(at(1, 0, &[]), Some("c"));
+        assert_eq!(at(1, 1, &[(0, 0, 0)]), Some("inner"));
+        assert_eq!(at(1, 1, &[(0, 0, 1)]), Some("last"));
+        assert_eq!(at(2, 0, &[]), None);
+        assert_eq!(at(1, 1, &[(1, 0, 0)]), None);
+    }
 }

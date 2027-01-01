@@ -86,6 +86,8 @@ pub(super) fn summary(core: &Core, note: &Value) -> String {
 }
 
 pub(super) struct Location {
+    cursor: commonplace_core::markdown::editor::Selection,
+    scroll: f64,
     id: String,
     query: String,
     view: &'static str,
@@ -99,6 +101,13 @@ impl Workspace {
     fn remember(&self) {
         if let Some(id) = self.current.borrow()["id"].as_str() {
             self.history.borrow_mut().push(Location {
+                cursor: self.layout.editor.selection(),
+                scroll: self
+                    .layout
+                    .editor
+                    .scroll_parent()
+                    .map(|(scroll, _)| scroll)
+                    .map_or(0.0, |w| w.vadjustment().value()),
                 id: id.to_owned(),
                 query: self.layout.search.text().to_string(),
                 view: self.layout.view(),
@@ -112,6 +121,16 @@ impl Workspace {
 
     pub(super) fn visit(self: &Rc<Self>, id: &str) {
         if self.save() {
+            let canonical = id.split('#').next().unwrap_or_default();
+            if let Ok(note) = call(&self.core, json!({"op":"get","id":canonical})) {
+                if note["trashed"] == true {
+                    self.toast("This note is in Trash");
+                    return;
+                }
+            } else {
+                self.toast("Linked note unavailable");
+                return;
+            }
             let current = self.current.borrow();
             let highlight = if !id.contains('#')
                 && current["kind"] == "highlight"
@@ -163,7 +182,20 @@ impl Workspace {
         }
         self.loading.set(false);
         self.reload(Some(&location.id));
-        self.focus_editor();
+        if self.current.borrow()["id"] == location.id {
+            let editor = &self.layout.editor;
+            editor.select(location.cursor);
+            self.focus_editor();
+            let session = editor.session();
+            editor.add_tick_callback(move |widget, _| {
+                if widget.session() == session
+                    && let Some(scroller) = widget.scroll_parent().map(|(scroll, _)| scroll)
+                {
+                    scroller.vadjustment().set_value(location.scroll);
+                }
+                glib::ControlFlow::Break
+            });
+        }
     }
 
     fn change(self: &Rc<Self>, mut request: Value) {
@@ -236,7 +268,6 @@ pub(super) fn connect(ui: &Rc<Workspace>) {
             Workspace::back as fn(&Rc<Workspace>),
         ),
         ("details", &["<Ctrl>d"], forms::details),
-        ("markdown-preview", &["<Ctrl>p"], markdown::show),
         ("insert-link", &["<Ctrl><Shift>l"], forms::link),
         ("move", &[], forms::move_note),
         ("create", &["<Ctrl><Shift>n"], forms::create),
@@ -495,7 +526,7 @@ impl Panel {
                 menu.append(Some("Complete with comment…"), Some("win.finish-comment"));
                 menu.append(Some("Skip occurrence…"), Some("win.skip-occurrence"));
             }
-            menu.append(Some("Insert link…"), Some("win.insert-link"));
+
             if memo {
                 menu.append(Some("Make task"), Some("win.to-task"));
                 menu.append(Some("Start project"), Some("win.to-project"));
@@ -544,7 +575,7 @@ impl Panel {
             }
         }
         self.menu.set_menu_model(Some(&menu));
-        ui.layout.editor.set_editable(!trashed);
+        ui.layout.editor.set_read_only(trashed);
         self.relations(ui, note);
     }
 

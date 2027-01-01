@@ -11,13 +11,13 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.input.key.*
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
@@ -25,17 +25,42 @@ import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.Lifecycle
+import systems.thoughtfull.commonplace.core.WritingKey
+import systems.thoughtfull.commonplace.core.WritingSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
-fun TextFieldValue.withLink(target: Note): TextFieldValue {
-    val selected = text.substring(selection.min, selection.max)
-    val link = if (selected.isBlank()) "[[${target.id}]]" else {
-        val label = selected.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
-        "[$label](${target.uri})"
+// A clean note in Back history only needs the directed selection. Keeping its whole body
+// would also turn a later sync into an apparent local edit when returning through a link.
+internal class MemoDraft(private val resume: TextRange = TextRange.Zero) {
+    var value by mutableStateOf(TextFieldValue())
+    var version by mutableStateOf<String?>(null)
+
+    fun load(body: String) {
+        value = TextFieldValue(body, if (version == null) resume else value.selection)
     }
-    return TextFieldValue(text.replaceRange(selection.min, selection.max, link),
-        TextRange(selection.min + link.length))
+
+    companion object {
+        fun saver(savedBody: () -> String?) = listSaver<MemoDraft, Any>(
+            save = { draft ->
+                val field = draft.value
+                val range = if (draft.version == null) draft.resume else field.selection
+                val selection = listOf(range.start, range.end)
+                val version = draft.version
+                if (version == null || field.text == savedBody()) selection
+                else selection + listOf(version, field.text)
+            },
+            restore = {
+                val selection = TextRange(it[0] as Int, it[1] as Int)
+                MemoDraft(selection).apply {
+                    if (it.size == 4) {
+                        version = it[2] as String
+                        value = TextFieldValue(it[3] as String, selection)
+                    }
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -49,8 +74,29 @@ fun Editor(
     var finishing by remember { mutableStateOf<Note?>(null) }
     var backlinks by remember { mutableStateOf(emptyList<Note>()) }
     var related by remember { mutableStateOf(emptyMap<String, Note>()) }
-    var draft by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
-    var baseVersion by rememberSaveable { mutableStateOf<String?>(null) }
+    val document = rememberSaveable(saver = remember { MemoDraft.saver { note?.body } }) { MemoDraft() }
+    var draft by document::value
+    var baseVersion by document::version
+    // Autosave updates the version while the same local editor keeps the undo stack.
+    var revision by remember(id) { mutableIntStateOf(0) }
+    val session = remember(id, revision) { WritingSession(draft.text) }
+    DisposableEffect(session) { onDispose { session.close() } }
+    fun replaceBody(body: String) {
+        if (body != draft.text) {
+            document.load(body)
+            revision++
+        }
+    }
+    var targets by remember { mutableStateOf(emptyMap<String, Note>()) }
+    LaunchedEffect(session, draft.text, status.generation) {
+        if (!draft.text.contains("[[") && !draft.text.contains("commonplace:note/")) {
+            targets = emptyMap()
+        } else {
+            delay(120)
+            val ids = session.targets()
+            targets = library.resolve(ids).filterValues { !it.trashed }
+        }
+    }
     var menu by remember { mutableStateOf(false) }
     var previewMode by rememberSaveable(id) { mutableStateOf<Boolean?>(null) }
     var wideNotes by rememberSaveable { mutableStateOf(true) }
@@ -63,6 +109,17 @@ fun Editor(
     var refresh by remember { mutableIntStateOf(0) }
     val action = rememberAction()
     val context = LocalContext.current
+    var linkStart by rememberSaveable { mutableIntStateOf(-1) }
+    var linkSource by rememberSaveable { mutableStateOf("") }
+    fun pickLink(token: String?) {
+        previewMode = false
+        linkSource = token ?: draft.text.substring(draft.selection.min, draft.selection.max)
+        linkStart = if (token == null) draft.selection.min else
+            (draft.selection.max - token.length).takeIf { it >= 0 && draft.text.startsWith(token, it) }
+                ?: (draft.selection.min - 2).coerceAtLeast(0)
+        dialog = "link"
+    }
+
     val wide = LocalConfiguration.current.screenWidthDp >= 840
     val readingHeight = (LocalConfiguration.current.screenHeightDp.dp - 265.dp).coerceAtLeast(280.dp)
 
@@ -75,7 +132,7 @@ fun Editor(
                 pdfNotes = visible && (highlight == null || wide)
             }
             if (baseVersion == null || (!action.busy && draft.text == note?.body)) {
-                if (draft.text != latest.body) draft = TextFieldValue(latest.body)
+                replaceBody(latest.body)
                 baseVersion = latest.version
             }
             if (previewMode == null) previewMode = latest.opensInPreview
@@ -267,31 +324,24 @@ fun Editor(
                             previewMode = it == "Preview"
                         }
                         Spacer(Modifier.weight(1f))
-                        if (!current.trashed) ClassicButton("Insert link") { previewMode = false; dialog = "link" }
+                        if (!current.trashed) ClassicButton("Insert link") { pickLink(null) }
                     }
                     if (previewing) {
                         MarkdownPreview(library,
                             current.previewSource(draft.text),
                             Modifier.fillMaxWidth().height(if (current.opensInPreview) readingHeight else 345.dp).classicPanel().padding(2.dp),
                             open = ::navigate)
-                    } else OutlinedTextField(
-                        draft, { draft = continueMarkdownList(draft, it) },
-                        Modifier.fillMaxWidth().padding(top = 8.dp).onPreviewKeyEvent { event ->
-                            if (event.type != KeyEventType.KeyDown || current.trashed || event.isCtrlPressed || event.isMetaPressed)
-                                return@onPreviewKeyEvent false
-                            val command = when {
-                                event.key == Key.Tab && !event.isAltPressed -> if (event.isShiftPressed) "outdent" else "indent"
-                                event.key == Key.Enter && event.isShiftPressed && !event.isAltPressed -> "continue"
-                                event.key == Key.DirectionUp && event.isAltPressed -> "up"
-                                event.key == Key.DirectionDown && event.isAltPressed -> "down"
-                                else -> return@onPreviewKeyEvent false
+                    } else LiveMarkdown(
+                        session, draft, targets, current.trashed && !dirty, library, status.generation,
+                        changed = { draft = it }, pick = ::pickLink,
+                        follow = { target ->
+                            when {
+                                target.startsWith("http://") || target.startsWith("https://") ->
+                                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, target.toUri())) }
+                                target.startsWith("commonplace:note/") -> navigate(target.substringAfter('/'))
+                                target.substringBefore('#').matches(Regex("[0-9a-hjkmnp-tv-z]{26}")) -> navigate(target)
                             }
-                            val edited = applyMarkdownListKey(draft, command) ?: return@onPreviewKeyEvent false
-                            draft = edited
-                            true
                         },
-                        minLines = 4, maxLines = 14, readOnly = current.trashed && !dirty,
-                        placeholder = { Text("Title and Markdown") },
                     )
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         TextButton(onClick = {
@@ -382,7 +432,7 @@ fun Editor(
             "questions" -> JournalForm(library, current, current.body, { dialog = null }) { dialog = null; refresh++ }
             "entry" -> EntryForm(library, id, cancel = { dialog = null }) { dialog = null; open(it.id) }
             "answers" -> EntryForm(library, current.journal.orEmpty(), current, cancel = { dialog = null }) {
-                draft = TextFieldValue(it.body)
+                replaceBody(it.body)
                 baseVersion = it.version
                 note = it
                 dialog = null
@@ -396,8 +446,14 @@ fun Editor(
                 refresh++
                 dialog = null
             }
-            "link" -> NotePicker(library, status, "Insert link", id, cancel = { dialog = null }) {
-                draft = draft.withLink(it)
+            "link" -> NotePicker(library, status, "Insert link", id,
+                createLink = true, initialQuery = linkSource.removeSurrounding("[[", "]]").removePrefix("[["),
+                cancel = { dialog = null }) { target ->
+                val result = session.command(WritingKey.LINK, false, linkStart, target.id, linkSource)
+                if (result != null) {
+                    draft = result.field()
+                    targets = targets + (target.id to target)
+                } else error = "The selected text changed"
                 dialog = null
             }
             "move" -> MoveNote(current, status, cancel = { dialog = null }) { target ->

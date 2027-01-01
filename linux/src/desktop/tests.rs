@@ -3,6 +3,10 @@ use super::*;
 #[test]
 #[ignore = "requires a test display"]
 fn capture_edit_process() {
+    gtk::test_synced(capture_flow);
+}
+
+fn capture_flow() {
     adw::init().unwrap();
     let app = adw::Application::builder()
         .application_id(APP_ID)
@@ -30,9 +34,8 @@ fn capture_edit_process() {
     let draft = find(&sidebar, &|view: &gtk::ScrolledWindow| view.has_frame()).unwrap();
     assert!(!draft.is_overlay_scrolling());
     let answer = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    markdown::reply(&ui, &answer, "- **Coordination");
+    markdown::reply(&answer, "- **Coordination");
     markdown::reply(
-        &ui,
         &answer,
         "- **Coordination.** Help *others* & listen. [1][3]\n- `**literal**`",
     );
@@ -50,11 +53,7 @@ fn capture_edit_process() {
     assert!(find(&answer, &|label: &gtk::Label| label.text() == "•").is_some());
     assert!(find(&answer, &|label: &gtk::Label| label.text() == "**literal**").is_some());
     let url = "https://bank.example/offer";
-    markdown::reply(
-        &ui,
-        &answer,
-        r"Terms [\[2\]](<https://bank.example/offer>).",
-    );
+    markdown::reply(&answer, r"Terms [\[2\]](<https://bank.example/offer>).");
     let inline = find(&answer, &|label: &gtk::Label| label.text() == "Terms [2].").unwrap();
     assert!(inline.label().contains(url));
     let row = chat::citation(
@@ -251,7 +250,88 @@ fn capture_edit_process() {
         call(&core, json!({"op":"update","id":note["id"],"trashed":true})).unwrap();
     }
 
-    ui.layout.editor.buffer().set_text("A changed memo");
+    let active = ui.current.borrow()["id"].clone();
+    let editor = &ui.layout.editor;
+    editor.end();
+    let before = editor.source();
+    editor.type_text("[");
+    editor.type_text("[");
+    let modal = ui.window.visible_dialog().expect("typed picker");
+    let search = find(&modal, &|_: &gtk::SearchEntry| true).unwrap();
+    search.set_text("New linked title 17034");
+    let confirm = find(&modal, &|button: &gtk::Button| {
+        button.label().as_deref() == Some("Insert")
+    })
+    .unwrap();
+    confirm.emit_clicked();
+    let saved = call(&core, json!({"op":"get","id":active})).unwrap();
+    let linked = saved["links"][0].as_str().expect("newly created target");
+    assert_eq!(saved["body"], format!("{before}[[{linked}]]"));
+    assert_eq!(
+        call(&core, json!({"op":"get","id":linked})).unwrap()["body"],
+        "New linked title 17034"
+    );
+    let at = before.len() + 2;
+    editor.select(commonplace_core::markdown::editor::Selection {
+        anchor: at + 3,
+        head: at,
+    });
+    assert!(editor.follow_link_at_caret());
+    assert_eq!(ui.current.borrow()["id"], linked);
+    gtk::prelude::WidgetExt::activate_action(&ui.window, "win.back", None).unwrap();
+    assert_eq!(ui.current.borrow()["id"], active);
+    assert_eq!(editor.selection().head, at);
+    assert_eq!(editor.selection().anchor, at + 3);
+    assert_eq!(editor.source(), saved["body"]);
+    let related = &ui.layout.panel.related;
+    wait_for_layout(related.upcast_ref());
+    let scroller = editor.scroll_parent().unwrap().0;
+    assert!(scroller.is_mapped());
+    // Compare outer allocations, including the editor's one-pixel frame.
+    let pane = &ui.layout.note_pane;
+    let adaptive = pane
+        .first_child()
+        .unwrap()
+        .downcast::<adw::BreakpointBin>()
+        .unwrap();
+    let column = adaptive.child().unwrap();
+    let original = pane.width();
+    for width in [560, 1920, original] {
+        // Complete the allocation immediately instead of waiting for the breakpoint animation.
+        adaptive.allocate(width, pane.height(), -1, None);
+        column.allocate(width, pane.height(), -1, None);
+        let frame = scroller.compute_bounds(pane).unwrap();
+        let links = related.compute_bounds(pane).unwrap();
+        assert_eq!(frame.x(), links.x());
+        assert_eq!(frame.width(), links.width());
+        let expected = if width <= 860 {
+            width - 28
+        } else {
+            width * 2 / 3
+        };
+        assert!((f64::from(frame.width()) - f64::from(expected)).abs() <= 2.);
+    }
+
+    call(&core, json!({"op":"update","id":linked,"trashed":true})).unwrap();
+
+    // Exercise the real note/session loading path, including the asynchronous grid request.
+    let table_body = "A table\n\n| column | second |\n|---|---|\n| first | **last** |\n\nend";
+    editor.replace_all(table_body);
+    assert!(ui.save());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while find(editor, &|widget: &gtk::Grid| {
+        widget.has_css_class("cp-table")
+    })
+    .is_none()
+    {
+        assert!(Instant::now() < deadline, "No live Markdown table");
+        glib::MainContext::default().iteration(false);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(editor.source(), table_body);
+    assert!(!ui.dirty.get());
+
+    ui.layout.editor.replace_all("A changed memo");
     assert!(ui.dirty.get());
     assert!(ui.save());
     let id = ui.current.borrow()["id"].clone();
@@ -272,15 +352,15 @@ fn capture_edit_process() {
     )
     .unwrap();
     ui.refresh(false);
-    assert_eq!(text(&ui.layout.editor), "Changed in the CLI");
+    assert_eq!(ui.layout.editor.source(), "Changed in the CLI");
 
     ui.layout.search.set_text("Changed");
     ui.filter_changed();
-    ui.layout.editor.buffer().set_text("New title");
+    ui.layout.editor.replace_all("New title");
     assert!(ui.save());
     ui.refresh(false);
     assert_eq!(ui.current.borrow()["id"], id);
-    assert_eq!(text(&ui.layout.editor), "New title");
+    assert_eq!(ui.layout.editor.source(), "New title");
     ui.filter_changed();
     assert!(ui.current.borrow().is_null());
     ui.layout.search.set_text("");
@@ -296,10 +376,10 @@ fn capture_edit_process() {
     ui.open(id.as_str());
     assert!(ui.layout.note_pane.is_visible());
     assert!(!ui.layout.file_notes_toggle.is_visible());
-    ui.layout.editor.buffer().set_text("Local draft");
+    ui.layout.editor.replace_all("Local draft");
     call(&core, json!({"op":"edit","id":id,"body":"Another update"})).unwrap();
     ui.refresh(false);
-    assert_eq!(text(&ui.layout.editor), "Local draft");
+    assert_eq!(ui.layout.editor.source(), "Local draft");
     assert!(!ui.save());
     assert_eq!(get()["body"], "Another update");
     assert!(ui.layout.recover.is_visible());
@@ -307,27 +387,22 @@ fn capture_edit_process() {
     ui.capture.window.destroy();
 }
 
-fn preview_item<T: IsA<gtk::Widget>>(ui: &Workspace, matches: impl Fn(&T) -> bool) -> T {
-    assert_eq!(
-        ui.layout.note_view.visible_child_name().as_deref(),
-        Some("preview")
-    );
+fn inline_picture(
+    ui: &Workspace,
+) -> (
+    gtk::graphene::Rect,
+    commonplace_core::markdown::editing::LinkTarget,
+) {
     let deadline = Instant::now() + Duration::from_secs(5);
     let context = glib::MainContext::default();
     loop {
-        if let Some(item) = find(&ui.layout.note_preview, &matches) {
-            return item;
+        if let Some(image) = ui.layout.editor.first_image() {
+            return image;
         }
-        assert!(Instant::now() < deadline, "Missing preview item");
+        assert!(Instant::now() < deadline, "No live inline image");
         context.iteration(false);
         std::thread::sleep(Duration::from_millis(5));
     }
-}
-
-fn inline_picture(ui: &Workspace) -> gtk::Picture {
-    preview_item(ui, |p: &gtk::Picture| {
-        p.paintable().is_some() && p.is_mapped() && p.width() > 0 && p.height() > 0
-    })
 }
 
 fn youtube_transcript(ui: &Rc<Workspace>) {
@@ -346,13 +421,16 @@ fn youtube_transcript(ui: &Rc<Workspace>) {
     let result = call(&ui.core, json!({"op":"list", "query":"Photoperiod"})).unwrap();
     assert_eq!(result["notes"][0]["id"], saved["note"]);
     ui.open(saved["note"].as_str());
-    assert!(ui.layout.note_preview_tab.is_active());
-    let label = preview_item(ui, |label: &gtk::Label| {
-        label.text().contains("Photoperiod")
-    });
-    assert!(label.text().contains("1:02:03"));
-    let href = format!("href=\"{}\"", glib::markup_escape_text(jump));
-    assert!(label.label().contains(&href), "{}", label.label());
+    let editor = &ui.layout.editor;
+    let source = editor.source();
+    let at = source.find("1:02:03").unwrap();
+    assert!(source.contains("Photoperiod"));
+    assert_eq!(
+        editor.link_at_offset(at),
+        Some(commonplace_core::markdown::editing::LinkTarget::Web(
+            jump.to_owned()
+        ))
+    );
 }
 
 fn web_clip(ui: &Rc<Workspace>) {
@@ -372,25 +450,17 @@ fn web_clip(ui: &Rc<Workspace>) {
     .unwrap();
     ui.open(saved["note"].as_str());
     assert_eq!(ui.current.borrow()["kind"], "article");
-    assert!(ui.layout.note_preview_tab.is_active());
-    let picture = inline_picture(ui);
-    assert_eq!(picture.alternative_text().as_deref(), Some("Cup"));
-    // Check the allocation after the scrolled article has laid out its text.
-    let context = glib::MainContext::default();
-    context.block_on(glib::timeout_future(Duration::from_millis(100)));
-    let width = ui.layout.note_preview.width();
+    assert!(ui.layout.editor.source().contains("Cup"));
+    let (picture, target) = inline_picture(ui);
+    let width = ui.layout.editor.width();
     assert!(
-        picture.width() >= width.min(820) - 48 && picture.height() >= picture.width() / 2,
-        "Picture {}×{} in a {width}px preview",
+        picture.width() >= (width.min(820) - 48) as f32
+            && picture.height() >= picture.width() / 2.0,
+        "Picture {}×{} in a {width}px editor",
         picture.width(),
         picture.height()
     );
-    picture
-        .parent()
-        .unwrap()
-        .downcast::<gtk::Button>()
-        .unwrap()
-        .emit_clicked();
+    assert!(ui.layout.editor.follow_link(Some(target)));
     assert_eq!(ui.current.borrow()["id"], saved["images"][0]);
     assert_eq!(ui.current.borrow()["owner"], saved["note"]);
     gtk::prelude::WidgetExt::activate_action(&ui.window, "win.promote-image", None).unwrap();
@@ -477,14 +547,13 @@ fn file_notes(ui: &Rc<Workspace>) {
     assert!(ui.layout.note_pane.is_visible());
     ui.layout
         .editor
-        .buffer()
-        .set_text("Photo\nMy notes about the photo");
+        .replace_all("Photo\nMy notes about the photo");
     ui.layout.file_notes_toggle.set_active(false);
     assert!(!ui.layout.note_pane.is_visible());
     assert!(ui.layout.file_preview.widget.is_visible());
     ui.layout.file_notes_toggle.set_active(true);
     assert!(ui.layout.note_pane.is_visible());
-    assert_eq!(text(&ui.layout.editor), "Photo\nMy notes about the photo");
+    assert_eq!(ui.layout.editor.source(), "Photo\nMy notes about the photo");
     assert!(ui.save());
     ui.layout.file_notes_toggle.set_active(false);
     ui.open(Some(key));
@@ -493,24 +562,19 @@ fn file_notes(ui: &Rc<Workspace>) {
     ui.open(image["id"].as_str());
     assert!(!ui.layout.note_pane.is_visible());
     ui.layout.file_notes_toggle.set_active(true);
-    assert_eq!(text(&ui.layout.editor), "Photo\nMy notes about the photo");
+    assert_eq!(ui.layout.editor.source(), "Photo\nMy notes about the photo");
     let body = format!("A photo\n\n![[{}]]\n", image["id"].as_str().unwrap());
     let memo = call(&ui.core, json!({"op":"create","kind":"memo","body":body})).unwrap();
     ui.open(memo["id"].as_str());
-    assert!(
-        ui.layout.note_preview_tab.is_active(),
-        "Memo opened as Markdown"
-    );
+    let (_, target) = inline_picture(ui);
     assert_eq!(
-        inline_picture(ui).alternative_text().as_deref(),
-        Some("photo.png")
+        target,
+        commonplace_core::markdown::editing::LinkTarget::Note(
+            image["id"].as_str().unwrap().parse().unwrap()
+        )
     );
-    ui.layout.note_write_tab.set_active(true);
-    assert_eq!(text(&ui.layout.editor), body);
-    ui.layout.note_preview_tab.set_active(true);
-    inline_picture(ui);
+    assert_eq!(ui.layout.editor.source(), body);
     ui.open(Some(key));
-    assert!(ui.layout.note_write_tab.is_active());
     ui.layout.file_notes_toggle.set_active(false);
 }
 

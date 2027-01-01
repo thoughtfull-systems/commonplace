@@ -100,7 +100,20 @@ statuspage image { color: var(--accent-color); }
   padding-left: 12px;
   border-left: 3px solid alpha(currentColor, 0.24);
 }
-.preview-drawing {
-  background-color: #fffaf2;
-  border-radius: 4px;
+
+.cp-note-editor {
+    font-family: Charter, "Bitstream Charter", "DejaVu Serif", serif;
+    font-size: 17px;
+    background-color: var(--cp-surface);
+    color: var(--window-fg-color);
 }
+
+/* Live Markdown tables */
+.cp-table { border-top: 1px solid alpha(currentColor, 0.25);
+  border-left: 1px solid alpha(currentColor, 0.25); }
+.cp-table-cell { border-right: 1px solid alpha(currentColor, 0.25);
+  border-bottom: 1px solid alpha(currentColor, 0.25); padding: 6px 10px; }
+.cp-table-header { font-weight: bold; background-color: alpha(currentColor, 0.06); }
+.cp-table-code { background-color: alpha(currentColor, 0.08); padding: 4px 6px;
+  border-radius: 3px; }
+.cp-table-quote { border-left: 3px solid alpha(currentColor, 0.25); padding-left: 8px; }

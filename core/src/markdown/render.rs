@@ -18,6 +18,12 @@ const MATH_FONT_SIZE: f64 = 20.0;
 /// The scale at which images are drawn.
 const SCALE: f32 = 2.0;
 
+/// Scales the renderer's natural pixel dimensions to a surrounding text size, in pixels or points.
+/// SVG points become pixels at 96 pixels per inch, so undo that conversion before scaling the em.
+pub fn math_scale(text_size: f64) -> f64 {
+    text_size * 0.75 / MATH_FONT_SIZE
+}
+
 /// Math in the LaTeX syntax that `KaTeX` accepts, as SVG with its glyphs drawn as paths.
 pub fn math_svg(source: &str, display: bool) -> Result<String> {
     use ratex_layout::{LayoutOptions, layout, to_display_list, validate_layout};
@@ -207,4 +213,55 @@ pub fn rasterize(svg: &str) -> Result<Image> {
         width: width.div_ceil(2),
         height: height.div_ceil(2),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::markdown::render_drawing;
+
+    #[test]
+    fn draws_math_and_diagrams_consistently() {
+        let math = render_drawing("display", r"\frac{a}{b} + \sqrt{x^2}").unwrap();
+        assert!(math.width > 0 && math.height > 0);
+        assert_eq!(&math.png[1..4], b"PNG");
+        let again = render_drawing("display", r"\frac{a}{b} + \sqrt{x^2}").unwrap();
+        assert_eq!(again.png, math.png);
+        let diagram = render_drawing("diagram", "flowchart LR\n  idea --> draft --> note").unwrap();
+        assert!(diagram.width > 20);
+        assert!(render_drawing("diagram", "not a diagram at all").is_err());
+    }
+
+    #[test]
+    fn wraps_labels_after_front_matter() {
+        let label = "    id1[This is longer text in the box]\n";
+        for source in [
+            format!("flowchart LR\n{label}"),
+            format!("---\ntitle: Node with text\n---\nflowchart LR\n{label}"),
+        ] {
+            let svg = mermaid_svg(&source).unwrap();
+            assert!(
+                svg.contains(">This</tspan>") && svg.contains(">in</tspan>"),
+                "{source:?}"
+            );
+        }
+        assert_eq!(front_matter_end("---\ntitle: T\n---\nflowchart"), 17);
+        assert_eq!(front_matter_end("flowchart LR"), 0);
+        assert_eq!(front_matter_end("---\nunclosed"), 0);
+    }
+
+    #[test]
+    fn draws_html_labels_as_svg_text() {
+        let svg = mermaid_svg("mindmap\n  root((Root))\n    Child one").unwrap();
+        assert!(!svg.contains("<foreignObject"));
+        assert!(svg.contains(">Root</tspan>") && svg.contains(">Child one</tspan>"));
+        let label = label_text(concat!(
+            "<foreignObject x=\"10\" width=\"40\" height=\"20\"><div><p>One &amp; two</p>",
+            "<p>three<br/>four</p></div></foreignObject>"
+        ));
+        assert_eq!(label.matches("<tspan x=\"30\"").count(), 3);
+        assert!(label.contains("y=\"10\"") && label.contains(">One &amp; two</tspan>"));
+        let kept = "<switch><foreignObject width=\"1\"><div>a</div></foreignObject><text>a</text>";
+        assert_eq!(foreign_labels(kept), kept);
+    }
 }

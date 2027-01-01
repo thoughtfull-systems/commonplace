@@ -1,9 +1,14 @@
 //! Render the Markdown dialect shared with Zibaldone for both clients.
 mod body;
+pub use body::{Alignment, Id, ListTable, note_uri_target};
+pub use render::{Image, math_scale};
+pub mod editing;
+pub mod editor;
+mod pipe_tables;
 pub(crate) use body::wikilinks;
 mod lists;
 pub use lists::{ListKey, list_edit};
-mod markup;
+pub mod markup;
 mod render;
 
 use crate::Result;
@@ -11,6 +16,19 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use markup::{Block, Inline};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+
+/// Render a single formula or diagram while a note is being edited.
+pub fn render_drawing(kind: &str, source: &str) -> Result<render::Image> {
+    if source.len() > 48 * 1024 {
+        return Err("Drawing source is too large".into());
+    }
+    if kind == "diagram" {
+        render::mermaid_svg(source)
+    } else {
+        render::math_svg(source, kind == "display")
+    }
+    .and_then(|svg| render::rasterize(&svg))
+}
 
 /// Chat can reparse a partial answer on every stream update. Keep this
 /// independent of the note index, attachment loading and diagram rendering.
@@ -87,12 +105,7 @@ impl Drawings {
         if self.images.contains_key(&key) {
             return;
         }
-        let outcome = if kind == "diagram" {
-            render::mermaid_svg(source)
-        } else {
-            render::math_svg(source, kind == "display")
-        }
-        .and_then(|svg| render::rasterize(&svg));
+        let outcome = render_drawing(kind, source);
         match outcome {
             Ok(img) => {
                 self.bytes += img.png.len();

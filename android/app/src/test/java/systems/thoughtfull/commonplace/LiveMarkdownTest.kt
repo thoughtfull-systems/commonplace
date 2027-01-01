@@ -1,0 +1,250 @@
+package systems.thoughtfull.commonplace
+
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import systems.thoughtfull.commonplace.core.WritingKey
+import systems.thoughtfull.commonplace.core.WritingSession
+import org.junit.Assert.*
+import org.junit.Test
+
+class LiveMarkdownTest {
+    @Test fun inlineAtomsHaveExactEditableEdgesAndNeverEnterTheImeOrHistory() {
+        val id = "01k97krzh1fcx9rk9fhsgt1de7"
+        val text = "🐦 before ![caption](commonplace:note/$id) and \$x^2$ after"
+        WritingSession(text).use { session ->
+            val requests = session.show(0, 0, false).drawings
+            assertEquals(2, requests.size)
+            for (request in requests) assertTrue(session.mediaReady(request.key, 80u, 40u, null))
+            val shown = session.show(0, 0, true)
+            val pictures = shown.drawings.map { LivePreview(it, LiveAsset(), IntSize(80, 40), 2, null) }
+            val compact = shown.render(text, lightColorScheme(), previews = pictures, blankWidth = 5f, lineHeight = 24) { 0f }
+            assertEquals("🐦 before \u00a0 and \u00a0 after", compact.text.text)
+            for (item in requests) {
+                val at = compact.offsetMapping.originalToTransformed(item.start)
+                assertEquals(item.start, compact.offsetMapping.transformedToOriginal(at))
+                assertEquals(item.end, compact.offsetMapping.transformedToOriginal(at + 1))
+            }
+            val embed = requests.first { it.key.startsWith("image/") }
+            repeat(4) {
+                val draft = session.show(embed.start + 2, embed.start + 2, true)
+                val slots = draft.drawings.map { LivePreview(it, LiveAsset(), IntSize(80, 40), 2, null) }
+                val source = draft.render(text, lightColorScheme(), previews = slots) { 0f }
+                val offset = source.offsetMapping
+                for (i in embed.start..embed.end) {
+                    assertEquals(i, offset.transformedToOriginal(offset.originalToTransformed(i)))
+                }
+                assertTrue(source.text.text.contains("![caption](commonplace:note/$id)"))
+                assertEquals(id, session.linkAt(embed.start))
+            }
+            assertNull(session.command(WritingKey.UNDO, false, -1, "", ""))
+        }
+    }
+
+    @Test fun blocksEnterOnTheirNearestSourceLineAndStayBelowTheEditableFence() {
+        val source = "intro\n> ~~~mermaid\n> flowchart LR\n> x-->y\n> ~~~\n\nend"
+        WritingSession(source).use { session ->
+            val pending = session.show(0, 0, false).drawings.single()
+            session.mediaReady(pending.key, 400u, 300u, null)
+            fun layout(at: Int) = session.show(at, at, true).let { state ->
+                val slot = LivePreview(state.drawings.single(), LiveAsset(), IntSize(200, 150), 7, null)
+                state.render(source, lightColorScheme(), previews = listOf(slot)) { 0f }
+            }
+            val collapsed = layout(0)
+            val first = collapsed.offsetMapping.originalToTransformed(pending.start)
+            assertEquals(source.indexOf("flowchart"), collapsed.offsetMapping.transformedToOriginal(first))
+            assertEquals(source.lastIndexOf("~~~"), collapsed.offsetMapping.transformedToOriginal(first + 6))
+            val editing = layout(pending.cursor)
+            assertTrue(editing.text.text.contains("flowchart LR"))
+            assertTrue(editing.text.text.contains("x-->y"))
+            val offsets = editing.offsetMapping
+            for (i in 0..source.length) {
+                assertEquals(i, offsets.transformedToOriginal(offsets.originalToTransformed(i)))
+            }
+        }
+    }
+
+    @Test fun staleResultsNeverReplaceANewerFormulaOrAppearInAnotherNote() {
+        val original = "start \$x+1$ after"
+        WritingSession(original).use { session ->
+            val key = session.show(0, 0, false).drawings.single().key
+            assertTrue(session.mediaReady(key, 64u, 32u, null))
+            session.input(7, 8, "z", false)
+            val pending = session.show(0, 0, false).drawings.single()
+            assertEquals(key, pending.preview)
+            assertFalse(session.mediaReady(key, 80u, 60u, null))
+            assertTrue(session.mediaReady(pending.key, 0u, 0u, "bad math"))
+            val failed = session.show(0, 0, false)
+            assertEquals("bad math", failed.drawings.single().error)
+            assertTrue(failed.render(original.replace("x", "z"), lightColorScheme()) { 0f }.text.text.contains("\$z+1$"))
+            WritingSession("plain").use { other ->
+                assertFalse(other.mediaReady(pending.key, 20u, 40u, null))
+                assertTrue(other.show(0, 0, true).drawings.isEmpty())
+            }
+        }
+    }
+
+    @Test fun tablesMapBothEntryLinesAndSelectMarkdownWithUtf16Offsets() {
+        val text = "🌿 **before**\n\n| head | last |\n|---|---:|\n| 🐳 | **two \\| pipes** |\n\nafter"
+        WritingSession(text).use { session ->
+            val display = session.show(0, 0, true)
+            val table = display.tables.single()
+            val view = display.render(text, lightColorScheme(), mapOf(table.start to 5)) { 1f }
+            val start = view.offsetMapping.originalToTransformed(table.start)
+            assertEquals("🌿 before\n\n", view.text.text.substring(0, start))
+            assertEquals(table.cursor, view.offsetMapping.transformedToOriginal(start))
+            assertEquals(text.indexOf("| 🐳"), view.offsetMapping.transformedToOriginal(start + 4))
+            assertEquals(table.end, view.offsetMapping.transformedToOriginal(start + 5))
+            assertTrue(view.text.text.endsWith("\n\nafter"))
+            val path = table.cells.single { it.label == "two | pipes" }.path
+            val selected = session.selectCell(table.start, path)!!.field()
+            assertEquals("**two \\| pipes**", text.substring(selected.selection.start, selected.selection.end))
+            val source = session.show(selected.selection.start, selected.selection.end, true)
+            assertTrue(source.tables.isEmpty())
+            assertTrue(source.render(text, lightColorScheme()) { 1f }.text.text.contains("|---|---:|"))
+            val moved = session.command(WritingKey.OUTDENT, false, -1, "", "")!!.field()
+            assertEquals("🐳", moved.text.substring(moved.selection.start, moved.selection.end))
+            assertEquals(selected, session.command(WritingKey.UNDO, false, -1, "", "")!!.field())
+        }
+    }
+
+    @Test fun nestedCellsInAFencedGridUseTheInnerPath() {
+        val text = "~~~table header-columns=1\n- - first\n  - | inner | value |\n    |---|---|\n~~~\nend"
+        WritingSession(text).use { session ->
+            val grid = session.show(0, 0, false).tables.single()
+            // Constrain the live grid to a narrow phone pane. Text measurement is
+            // platform-specific. Empty labels still reserve one full touch row.
+            val measured = LiveTable(grid, 172, 6, 24) { _, _ -> null }
+            assertEquals(2, measured.lines)
+            assertEquals(listOf(0, 0), measured.hit(Offset(12f, 58f), 44f)?.path)
+            assertEquals(listOf(0, 1), measured.hit(Offset(87f, 60f), 44f)?.path)
+            assertNull(measured.hit(Offset(173f, 60f), 44f))
+            assertNull(measured.hit(Offset(166f, 43f), 44f))
+            val cell = measured.hit(Offset(157f, 62f), 44f)!!
+            assertEquals("value", cell.label)
+            assertEquals(listOf(0, 1, 0, 0, 1), cell.path)
+            val selected = session.selectCell(grid.start, cell.path)!!
+            assertEquals("value", text.substring(selected.anchor, selected.head))
+        }
+    }
+
+    @Test fun displayAndSourceStayAlignedAcrossHiddenMarkersAndLiveTitles() {
+        val id = "01k97krzh1fcx9rk9fhsgt1de7"
+        val source = "🍃 **tea** [site](https://example.net)\n[[" + id + "]]\n- [x] ready\nend"
+        WritingSession(source).use { session ->
+            val title = "☕ A title longer than its identifier and **styled**"
+            session.titles(mapOf(id to title), emptyList())
+            val view = session.show(0, 0, true).render(source, lightColorScheme()) { it.length * 0.6f }
+            val text = view.text.text
+            assertTrue(text.startsWith("🍃 tea site\n☕ A title longer than its identifier and styled\n"))
+            assertTrue(text.contains("☑"))
+            val map = view.offsetMapping
+            val to = (0..source.length).map(map::originalToTransformed)
+            val from = (0..text.length).map(map::transformedToOriginal)
+            assertEquals(to.sorted(), to)
+            assertEquals(from.sorted(), from)
+            assertEquals(source.length, from.last())
+            assertEquals(text.length, to.last())
+            assertEquals("https://example.net", session.linkAt(from[text.indexOf("site")]))
+            assertEquals(id, session.linkAt(from[text.indexOf("longer")]))
+            val task = view.text.getStringAnnotations("task", 0, text.length).single()
+            val result = session.command(WritingKey.TOGGLE, false, task.item.toInt(), "", "")!!
+            assertEquals(source.replace("[x]", "[ ]"), result.source)
+            assertEquals(0, result.head)
+            assertEquals(source, session.command(WritingKey.UNDO, false, 0, "", "")!!.source)
+            assertTrue(session.show(6, 6, true).render(source, lightColorScheme()) { it.length * 0.6f }.text.text.contains("**tea**"))
+        }
+    }
+
+    @Test fun typingSelectionAndUndoUseTheSameRustSession() {
+        WritingSession("one 🌱").use { session ->
+            val before = TextFieldValue("one 🌱", TextRange(4, 6))
+            session.show(4, 6, true)
+            val marked = session.accept(before, TextFieldValue("one *", TextRange(5))).field()
+            assertEquals("one *🌱*", marked.text)
+            assertEquals(TextRange(5, 7), marked.selection)
+            val undone = session.command(WritingKey.UNDO, false, 0, "", "")!!.field()
+            assertEquals(before, undone)
+            val composition = TextFieldValue("one 京", TextRange(5), TextRange(4, 5))
+            assertEquals(composition.text, session.accept(before, composition).source)
+        }
+    }
+
+    @Test fun typingTwoBracketsPicksATargetAndInsertsOneUndoableLink() {
+        val id = "01k97krzh1fcx9rk9fhsgt1de7"
+        WritingSession("See ").use { session ->
+            val before = TextFieldValue("See ", TextRange(4))
+            val first = session.accept(before, TextFieldValue("See [", TextRange(5))).field()
+            val second = session.accept(first, TextFieldValue("See [[", TextRange(6)))
+            assertEquals("[[", second.picker)
+            val saved = session.command(WritingKey.LINK, false, 4, id, "[[")!!
+            assertEquals("See [[" + id + "]]", saved.source)
+            assertEquals(listOf(id), session.targets())
+            assertEquals(second.source, session.command(WritingKey.UNDO, false, 0, "", "")!!.source)
+        }
+    }
+
+    @Test fun softEnterSplitsAnOrderedListAndPreservesComposition() {
+        WritingSession("9. one\n10. two").use { session ->
+            val draft = TextFieldValue("9. one\n10. two", TextRange(6))
+            val next = TextFieldValue("9. one\n\n10. two", TextRange(7))
+            val split = session.accept(draft, next)
+            assertEquals("9. one\n10. \n11. two", split.source)
+            assertEquals(11, split.head)
+            assertEquals(draft, session.command(WritingKey.UNDO, false, -1, "", "")!!.field())
+        }
+    }
+
+    @Test fun returningThroughALinkRestoresTheSelectionAndOnlyResumesLocalChanges() {
+        val saved = "A short note"
+        val saver = MemoDraft.saver { saved }
+        fun restore(body: String): MemoDraft {
+            val draft = MemoDraft().apply {
+                version = "v1"
+                value = TextFieldValue(body, TextRange(7, 2))
+            }
+            val data = with(saver) {
+                with(androidx.compose.runtime.saveable.SaverScope { true }) { save(draft)!! }
+            }
+            return saver.restore(data)!!
+        }
+        val clean = restore(saved)
+        assertNull(clean.version)
+        clean.load("Updated elsewhere")
+        assertEquals(TextRange(7, 2), clean.value.selection)
+        assertEquals("Updated elsewhere", clean.value.text)
+        val local = restore("Working draft")
+        assertEquals("v1", local.version)
+        assertEquals("Working draft", local.value.text)
+        assertEquals(TextRange(7, 2), local.value.selection)
+    }
+
+    @Test fun wrapsNestedItemsBeneathTheirTextAndLeavesSpaceForTwoDigitNumbers() {
+        val source = "9. Nine\n   - child\n10. Ten\n\n> Quote\nend"
+        WritingSession(source).use { session ->
+            val view = session.show(0, 0, false).render(source, lightColorScheme()) { it.length * 0.6f }
+            val paragraphs = view.text.paragraphStyles
+            fun indent(word: String) = paragraphs.single {
+                view.text.text.indexOf(word) in it.start until it.end
+            }.item.textIndent!!
+            assertTrue(indent("Nine").firstLine.value > indent("Ten").firstLine.value)
+            assertEquals(indent("Nine").restLine, indent("Ten").restLine)
+            assertTrue(indent("child").restLine.value > indent("Nine").restLine.value)
+            assertTrue(indent("Quote").firstLine.value > 0)
+        }
+    }
+
+    @Test fun wrappedTasksUseTheWidthOfTheDrawnBoxAndSpace() {
+        val source = "- [x] **Done** with text that wraps"
+        WritingSession(source).use { session ->
+            val view = session.show(0, 0, false).render(source, lightColorScheme()) { marker ->
+                assertEquals("☑ ", marker.text)
+                1.75f
+            }
+            val indent = view.text.paragraphStyles.single().item.textIndent!!
+            assertEquals(1.75f, indent.restLine.value - indent.firstLine.value, 0.001f)
+        }
+    }
+}
