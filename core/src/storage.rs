@@ -3,6 +3,7 @@
 mod attachments;
 pub(crate) mod chat;
 mod clips;
+mod editor;
 mod groups;
 mod journal;
 mod pdf;
@@ -32,6 +33,9 @@ pub(crate) fn now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as i64
+}
+pub(crate) fn clipboard_id() -> crate::markdown::Id {
+    id().parse().expect("fresh canonical ID")
 }
 fn id() -> String {
     encode_id(uuid::Uuid::now_v7().as_u128())
@@ -139,7 +143,11 @@ pub(crate) struct Space {
 
 fn string(map: &LoroMap, key: &str) -> Option<String> {
     if let Some(ValueOrContainer::Value(LoroValue::String(v))) = map.get(key) {
-        Some(v.to_string())
+        let mut text = v.to_string();
+        if key == "body" {
+            editor::append_words(map, &mut text);
+        }
+        Some(text)
     } else {
         None
     }
@@ -440,7 +448,7 @@ impl Space {
             } else {
                 map_for(doc, id).ok_or("Note not found")?
             };
-            map.insert("body", body)?;
+            editor::save_body(&map, body)?;
             map.insert("modified", now())?;
             Ok(())
         })

@@ -8,9 +8,66 @@ import androidx.compose.ui.text.input.TextFieldValue
 import systems.thoughtfull.commonplace.core.WritingKey
 import systems.thoughtfull.commonplace.core.WritingSession
 import org.junit.Assert.*
+import systems.thoughtfull.commonplace.core.SpellingMark
+import systems.thoughtfull.commonplace.core.spellingChoices
+import systems.thoughtfull.commonplace.core.spellingMarks
 import org.junit.Test
 
 class LiveMarkdownTest {
+    @Test fun richClipboardFollowsUtf16EditsAndRejectsANewSession() {
+        val source = "🌿 **sample**"
+        WritingSession(source).use { draft ->
+            val selection = draft.copyRange(6, 9)!!
+            assertEquals("amp", selection.plain)
+            assertEquals("**amp**", selection.markdown)
+            draft.pasteAnchor(5, 11)!!.use { anchor ->
+                WritingSession(source).use { newer ->
+                    assertNull(newer.pasteClip(anchor, "stale"))
+                }
+                draft.input(0, 0, "Earlier ", false)
+                assertTrue(draft.acceptsClip(anchor))
+                assertEquals("Earlier 🌿 **example**", draft.pasteClip(anchor, "example")!!.source)
+                assertNull(draft.pasteClip(anchor, "stale"))
+                assertEquals("Earlier $source", draft.command(WritingKey.UNDO, false, -1, "", "")!!.source)
+            }
+        }
+    }
+
+    @Test fun imagePasteFollowsNearbyTypingAndUndoRestoresSelection() {
+        val text = "One selection."
+        val embed = "![[01k97krzh1fcx9rk9fhsgt1de7]]"
+        WritingSession(text).use { draft ->
+            draft.pasteAnchor(4, 13)!!.use { anchor ->
+                draft.input(0, 0, "🌿 ", false)
+                val pasted = draft.pasteClip(anchor, embed)!!
+                assertEquals("🌿 One $embed.", pasted.source)
+                val undo = draft.command(WritingKey.UNDO, false, -1, "", "")!!
+                assertEquals("🌿 $text", undo.source)
+                assertEquals(TextRange(7, 16), undo.field().selection)
+            }
+        }
+    }
+
+    @Test fun offlineSpellingMarksRespectMarkdownEmojiAndProjection() {
+        val text = "🌿 **speling** `speling` https://speling.example"
+        val marks = spellingMarks(text, emptyList())
+        assertEquals(listOf(SpellingMark(5, 12, "speling")), marks)
+        assertTrue("spelling" in spellingChoices("speling"))
+        assertTrue(spellingMarks(text, listOf("speling")).isEmpty())
+        val shifted = retainedWords(text, "𐐀 $text", marks)
+        assertEquals(listOf(SpellingMark(8, 15, "speling")), shifted)
+        assertTrue(retainedWords(text, text.replaceFirst("speling", "spelling"), marks).isEmpty())
+        WritingSession(text).use { draft ->
+            val view = draft.show(0, 0, true).render(text, lightColorScheme()) { 0f }
+            val marked = view.underline(marks, lightColorScheme().error)
+            val spelling = marked.text.spanStyles.single { it.item.color == lightColorScheme().error }
+            assertEquals("speling", marked.text.text.substring(spelling.start, spelling.end))
+            assertEquals(view.text.text, marked.text.text)
+            assertSame(view.offsetMapping, marked.offsetMapping)
+        }
+    }
+
+
     @Test fun inlineAtomsHaveExactEditableEdgesAndNeverEnterTheImeOrHistory() {
         val id = "01k97krzh1fcx9rk9fhsgt1de7"
         val text = "🐦 before ![caption](commonplace:note/$id) and \$x^2$ after"

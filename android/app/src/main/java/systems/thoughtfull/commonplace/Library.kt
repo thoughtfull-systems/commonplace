@@ -131,6 +131,12 @@ class Library(directory: File) : AutoCloseable {
         reply
     }
 
+    internal suspend fun copyClipboard(markdown: String) =
+        withContext(Dispatchers.IO) { native.copyClipboard(markdown) }
+
+    internal suspend fun importClipboard(note: Note, bytes: ByteArray, image: Boolean) =
+        withContext(Dispatchers.IO) { native.importClipboard(note.id, note.space, bytes, image) }
+
     suspend fun status(): Status = with(weekly("status")) {
         Status(
             getString("default"), getString("device"), getString("network"), getLong("generation"),

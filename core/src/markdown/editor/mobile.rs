@@ -9,12 +9,60 @@ use crate::markdown::{
     editing::{self, LinkTarget},
     markup::{self, Block, Inline},
 };
+use crate::markdown::{clipboard, spelling};
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+
+#[cfg_attr(feature = "mobile", derive(uniffi::Record))]
+pub struct SpellingMark {
+    pub start: i32,
+    pub end: i32,
+    pub word: String,
+}
+
+#[cfg_attr(feature = "mobile", uniffi::export)]
+pub fn spelling_marks(source: String, words: Vec<String>) -> Vec<SpellingMark> {
+    let accepted = words.into_iter().collect();
+    let offsets = Offsets::new(&source);
+    spelling::base_dictionary()
+        .misspellings(&source, &accepted)
+        .into_iter()
+        .map(|range| SpellingMark {
+            start: offsets.0[range.start],
+            end: offsets.0[range.end],
+            word: source[range].to_owned(),
+        })
+        .collect()
+}
+
+#[cfg_attr(feature = "mobile", uniffi::export)]
+pub fn spelling_choices(word: String) -> Vec<String> {
+    spelling::base_dictionary()
+        .suggestions(&word)
+        .into_iter()
+        .take(6)
+        .collect()
+}
+
+#[cfg_attr(feature = "mobile", derive(uniffi::Record))]
+pub struct CopySelection {
+    pub plain: String,
+    pub markdown: String,
+}
 
 #[cfg_attr(feature = "mobile", derive(uniffi::Object))]
-pub struct WritingSession(Mutex<Editor>, Mutex<HashMap<ListTable, Vec<WritingCell>>>);
+pub struct PasteAnchor {
+    session: Arc<()>,
+    target: super::EditTarget,
+}
+
+#[cfg_attr(feature = "mobile", derive(uniffi::Object))]
+pub struct WritingSession(
+    Mutex<Editor>,
+    Mutex<HashMap<ListTable, Vec<WritingCell>>>,
+    Arc<()>,
+);
 
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "mobile", derive(uniffi::Record))]
@@ -307,7 +355,39 @@ impl WritingSession {
         Self(
             Mutex::new(Editor::new(Body::detached(&source))),
             Mutex::default(),
+            Arc::new(()),
         )
+    }
+
+    pub fn copy_range(&self, start: i32, end: i32) -> Option<CopySelection> {
+        let e = self.0.lock().unwrap();
+        let range = byte(e.text(), start)..byte(e.text(), end);
+        if range.is_empty() {
+            return None;
+        }
+        Some(CopySelection {
+            plain: e.text()[range.clone()].to_owned(),
+            markdown: clipboard::formatted_selection(e.text(), range),
+        })
+    }
+
+    pub fn paste_anchor(&self, start: i32, end: i32) -> Option<Arc<PasteAnchor>> {
+        let e = self.0.lock().unwrap();
+        let range = byte(e.text(), start)..byte(e.text(), end);
+        Some(Arc::new(PasteAnchor {
+            session: self.2.clone(),
+            target: e.edit_target_for(range)?,
+        }))
+    }
+
+    pub fn accepts_clip(&self, anchor: Arc<PasteAnchor>) -> bool {
+        Arc::ptr_eq(&self.2, &anchor.session) && self.0.lock().unwrap().can_paste(&anchor.target)
+    }
+
+    pub fn paste_clip(&self, anchor: Arc<PasteAnchor>, text: String) -> Option<WritingResult> {
+        let mut editor = self.0.lock().unwrap();
+        (Arc::ptr_eq(&self.2, &anchor.session) && editor.paste(&anchor.target, &text))
+            .then(|| result(&editor, None))
     }
 
     pub fn targets(&self) -> Vec<String> {
@@ -918,6 +998,34 @@ mod tests {
         let edit = session.select_cell(table.start, cell.path.clone()).unwrap();
         assert_eq!(&source[edit.anchor as usize..edit.head as usize], "value");
         assert!(session.select_cell(table.start, vec![0, 1, 0]).is_none());
+    }
+
+    #[test]
+    fn utf16_clipboard_targets_follow_changes_and_belong_to_one_editor() {
+        let text = "😀 **sample**";
+        let e = WritingSession::new(text.into());
+        let selected = e.copy_range(6, 9).unwrap();
+        assert_eq!(selected.plain, "amp");
+        assert_eq!(selected.markdown, "**amp**");
+        let anchor = e.paste_anchor(5, 11).unwrap();
+        let other = WritingSession::new(text.into());
+        assert!(!other.accepts_clip(anchor.clone()));
+        assert!(other.paste_clip(anchor.clone(), "changed".into()).is_none());
+        e.input(0, 0, "Before ".into(), false);
+        assert!(e.accepts_clip(anchor.clone()));
+        let result = e.paste_clip(anchor.clone(), "example".into()).unwrap();
+        assert_eq!(result.source, "Before 😀 **example**");
+        assert!(!e.accepts_clip(anchor));
+        assert_eq!(command(&e, WritingKey::Undo).source, "Before 😀 **sample**");
+    }
+
+    #[test]
+    fn spelling_has_utf16_offsets_and_excludes_source() {
+        let marks = spelling_marks("😀 speling and `speling`".into(), vec![]);
+        assert_eq!(marks.len(), 1);
+        assert_eq!((marks[0].start, marks[0].end), (3, 10));
+        assert_eq!(marks[0].word, "speling");
+        assert!(spelling_choices(marks[0].word.clone()).contains(&"spelling".into()));
     }
 
     fn command(e: &WritingSession, key: WritingKey) -> WritingResult {

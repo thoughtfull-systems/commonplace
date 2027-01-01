@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use storage::{Store, now};
 
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 type Shared = Arc<Mutex<Store>>;
 
 pub struct Core {
@@ -164,6 +164,17 @@ impl Core {
         if matches!(op, "list" | "queue" | "status") && db.catch_up(req)? {
             self.network.wake();
         }
+        if matches!(
+            op,
+            "spelling" | "spelling_dictionary" | "spelling_add" | "spelling_ignore"
+        ) {
+            let generation = db.generation;
+            let response = db.spelling(op, req)?;
+            if generation != db.generation {
+                self.network.wake();
+            }
+            return Ok(response);
+        }
         match op {
             "preview" => db.preview(req),
             "prompts" => db.prompts(req),
@@ -229,8 +240,44 @@ pub struct Mobile {
 }
 
 #[cfg(feature = "mobile")]
+#[derive(uniffi::Record)]
+pub struct ClipboardBundle {
+    pub html: String,
+    pub fragment: Vec<u8>,
+}
+
+#[cfg(feature = "mobile")]
 #[uniffi::export]
 impl Mobile {
+    pub fn copy_clipboard(&self, markdown: String) -> Option<ClipboardBundle> {
+        let (fragment, refs) = self.core.as_ref().ok()?.clipboard_fragment(markdown).ok()?;
+        Some(ClipboardBundle {
+            html: fragment.html(refs),
+            fragment: fragment.encode().ok()?,
+        })
+    }
+
+    pub fn import_clipboard(
+        &self,
+        note: String,
+        space: String,
+        bytes: Vec<u8>,
+        image: bool,
+    ) -> Option<String> {
+        use markdown::clipboard::{Fragment, picture_type};
+        let fragment = if image {
+            let mime = picture_type(&bytes)?;
+            Fragment::image(bytes, mime.to_owned()).ok()?
+        } else {
+            Fragment::decode(&bytes).ok()?
+        };
+        self.core
+            .as_ref()
+            .ok()?
+            .paste_fragment(&note, &space, fragment)
+            .ok()
+    }
+
     #[uniffi::constructor]
     pub fn new(path: String) -> Arc<Self> {
         Arc::new(Self {

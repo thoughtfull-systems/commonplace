@@ -42,6 +42,10 @@ While editing, type `[[` to find or create a note. With text selected, type `[[`
 
 Enter continues a list, Tab and Shift+Tab change indentation, and Alt+Up or Alt+Down moves an item with its children. In the main editor Ctrl+Enter moves an item down and Ctrl+Shift+Enter moves it up. In a quote, Enter leaves one level and Shift+Enter continues it. Click a task box to check it without moving the caret. Select text and type a delimiter to wrap it, or type `>` to quote selected lines. Undo and redo include the selection.
 
+Copy and cut put the exact Markdown selection on the plain-text clipboard. Commonplace also carries formatting from the edges of the selection and the original bytes of locally available images. Pasting a screenshot inserts an image that you can undo in one step.
+
+Spelling runs offline with a US English dictionary. Right-click an underlined word on Linux. On Android, place the caret in the word and tap its name in the editing toolbar. Choose a correction, ignore the word in this note, or add it to the space dictionary. Choose **Edit space dictionary…** from the main menu on Linux or **Actions** on Android to edit the dictionary as a note. Keep the title on the first line and put one word on each following line.
+
 - **Tasks** opens in **Do** for available work. Open **Plan** to clarify projects without a next action or notes you’ve queued for planning. Use **All tasks** for browsing and **Series** for recurrence templates.
 - **Journals** opens the combined entry timeline. Narrow it by journal or date, open the journal list to see definitions, or add a journal or entry. Both clients can chart measurements or counts for a selected journal.
 

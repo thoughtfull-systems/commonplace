@@ -195,6 +195,7 @@ internal fun LiveMarkdown(
     locked: Boolean,
     library: Library,
     generation: Long,
+    note: Note,
     changed: (TextFieldValue) -> Unit,
     pick: (String?) -> Unit,
     follow: (String) -> Unit,
@@ -246,6 +247,8 @@ internal fun LiveMarkdown(
             result.picker?.let(picker)
         } else apply(result)
     }
+    val clipboard = rememberEditorClipboard(session, value, library, note, locked, ::apply)
+    val spelling = rememberSpelling(library, note, value, generation, locked)
     BoxWithConstraints(Modifier.fillMaxWidth().classicPanel().heightIn(min = 125.dp, max = 420.dp)
         .verticalScroll(scroll).padding(12.dp)) {
         val width = constraints.maxWidth
@@ -266,154 +269,163 @@ internal fun LiveMarkdown(
                 row.getHorizontalPosition(prefix.length, usePrimaryDirection = true) / emPx
             }
         }
-        val latest by rememberUpdatedState(view)
+        val marked = remember(view, spelling.marks) { view.underline(spelling.marks, colors.error) }
+        val latest by rememberUpdatedState(marked)
         val currentGrids by rememberUpdatedState(grids)
         val latestPreviews by rememberUpdatedState(previews)
         // The scroll container belongs to this field. Rebase against a source
         // position, even when the text field has no focus and the note is being read.
         val prior = remember(session, value.text) { arrayOfNulls<Pair<TextLayoutResult, TransformedText>>(1) }
-        BasicTextField(
-            value, ::next,
-            Modifier.fillMaxWidth().heightIn(min = 112.dp)
-                .focusRequester(focus)
-                .onFocusChanged { focused = it.isFocused }
-                .drawWithContent {
-                    drawContent()
-                    val result = layout
-                    if (result != null && result.layoutInput.text == view.text) {
-                        for (grid in grids) grid.paint(this, colors, grid.top(result, view))
-                        for (preview in previews) preview.paint(this, preview.bounds(result, view), colors)
+        CompositionLocalProvider(androidx.compose.ui.platform.LocalTextToolbar provides clipboard) {
+            BasicTextField(
+                value, ::next,
+                Modifier.fillMaxWidth().heightIn(min = 112.dp)
+                    .focusRequester(focus)
+                    .onFocusChanged { focused = it.isFocused }
+                    .drawWithContent {
+                        drawContent()
+                        val result = layout
+                        if (result != null && result.layoutInput.text == marked.text) {
+                            for (grid in grids) grid.paint(this, colors, grid.top(result, view))
+                            for (preview in previews) preview.paint(this, preview.bounds(result, view), colors)
+                        }
                     }
-                }
-                .pointerInput(session, locked) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(pass = PointerEventPass.Initial)
-                        val result = layout ?: return@awaitEachGesture
-                        val text = result.layoutInput.text
-                        if (text != latest.text) return@awaitEachGesture
-                        for (preview in latestPreviews) {
-                            val bounds = preview.bounds(result, latest)
-                            if (!bounds.contains(down.position)) continue
+                    .pointerInput(session, locked) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(pass = PointerEventPass.Initial)
+                            val result = layout ?: return@awaitEachGesture
+                            val text = result.layoutInput.text
+                            if (text != latest.text) return@awaitEachGesture
+                            for (preview in latestPreviews) {
+                                val bounds = preview.bounds(result, latest)
+                                if (!bounds.contains(down.position)) continue
+                                val up = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                                    waitForUpOrCancellation(pass = PointerEventPass.Initial)
+                                } ?: return@awaitEachGesture
+                                up.consume()
+                                val id = preview.imageId
+                                when {
+                                    id != null && (locked || preview.asset.image == null || preview.source.revealed) -> open(id)
+                                    !locked -> {
+                                        val at = preview.source.cursor
+                                        focus.requestFocus()
+                                        update(current.copy(selection = TextRange(at), composition = null))
+                                        keyboard?.show()
+                                    }
+                                }
+                                return@awaitEachGesture
+                            }
+                            if (!locked) for (grid in currentGrids) {
+                                val cell = grid.hit(down.position, grid.top(result, latest)) ?: continue
+                                val up = waitForUpOrCancellation(pass = PointerEventPass.Initial)
+                                    ?: return@awaitEachGesture
+                                session.selectCell(grid.source.start, cell.path)?.let {
+                                    up.consume()
+                                    focus.requestFocus()
+                                    apply(it)
+                                    keyboard?.show()
+                                }
+                                return@awaitEachGesture
+                            }
+                            val edge = result.getOffsetForPosition(down.position)
+                            val hit = listOf(edge, edge - 1).firstOrNull {
+                                it in text.indices && result.getBoundingBox(it).contains(down.position)
+                            } ?: return@awaitEachGesture
+                            val task = text.getStringAnnotations("task", hit, hit + 1).firstOrNull()?.item
+                            val link = text.getStringAnnotations("link", hit, hit + 1).firstOrNull()?.item
+                            if (task == null && link == null) return@awaitEachGesture
+                            // Allow a long press to reach native selection handles for source editing.
                             val up = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
                                 waitForUpOrCancellation(pass = PointerEventPass.Initial)
                             } ?: return@awaitEachGesture
-                            up.consume()
-                            val id = preview.imageId
-                            when {
-                                id != null && (locked || preview.asset.image == null || preview.source.revealed) -> open(id)
-                                !locked -> {
-                                    val at = preview.source.cursor
-                                    focus.requestFocus()
-                                    update(current.copy(selection = TextRange(at), composition = null))
-                                    keyboard?.show()
-                                }
-                            }
-                            return@awaitEachGesture
-                        }
-                        if (!locked) for (grid in currentGrids) {
-                            val cell = grid.hit(down.position, grid.top(result, latest)) ?: continue
-                            val up = waitForUpOrCancellation(pass = PointerEventPass.Initial)
-                                ?: return@awaitEachGesture
-                            session.selectCell(grid.source.start, cell.path)?.let {
+                            if (task != null && key(WritingKey.TOGGLE, at = task.toInt())) up.consume()
+                            else if (link != null) session.linkAt(link.toInt())?.let {
                                 up.consume()
-                                focus.requestFocus()
-                                apply(it)
-                                keyboard?.show()
+                                open(it)
                             }
-                            return@awaitEachGesture
-                        }
-                        val edge = result.getOffsetForPosition(down.position)
-                        val hit = listOf(edge, edge - 1).firstOrNull {
-                            it in text.indices && result.getBoundingBox(it).contains(down.position)
-                        } ?: return@awaitEachGesture
-                        val task = text.getStringAnnotations("task", hit, hit + 1).firstOrNull()?.item
-                        val link = text.getStringAnnotations("link", hit, hit + 1).firstOrNull()?.item
-                        if (task == null && link == null) return@awaitEachGesture
-                        // Allow a long press to reach native selection handles for source editing.
-                        val up = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                            waitForUpOrCancellation(pass = PointerEventPass.Initial)
-                        } ?: return@awaitEachGesture
-                        if (task != null && key(WritingKey.TOGGLE, at = task.toInt())) up.consume()
-                        else if (link != null) session.linkAt(link.toInt())?.let {
-                            up.consume()
-                            open(it)
                         }
                     }
-                }
-                .onPreviewKeyEvent { e ->
-                    if (e.type != KeyEventType.KeyDown || value.composition != null) return@onPreviewKeyEvent false
-                    val ctrl = e.isCtrlPressed || e.isMetaPressed
-                    val cmd = when {
-                        ctrl && e.key == Key.O -> {
-                            session.linkAt(value.selection.end)?.let(open) ?: return@onPreviewKeyEvent false
-                            return@onPreviewKeyEvent true
+                    .onPreviewKeyEvent { e ->
+                        if (e.type != KeyEventType.KeyDown || value.composition != null) return@onPreviewKeyEvent false
+                        val ctrl = e.isCtrlPressed || e.isMetaPressed
+                        when {
+                            ctrl && e.key == Key.C || ctrl && e.key == Key.Insert -> return@onPreviewKeyEvent clipboard.copy(false)
+                            ctrl && e.key == Key.X || e.isShiftPressed && e.key == Key.Delete -> return@onPreviewKeyEvent clipboard.copy(true)
+                            ctrl && e.key == Key.V || e.isShiftPressed && e.key == Key.Insert -> return@onPreviewKeyEvent clipboard.paste()
                         }
-                        ctrl && e.key == Key.Z -> if (e.isShiftPressed) WritingKey.REDO else WritingKey.UNDO
-                        ctrl && e.key == Key.Y -> WritingKey.REDO
-                        ctrl && e.key == Key.Enter -> if (e.isShiftPressed) WritingKey.MOVE_UP else WritingKey.MOVE_DOWN
-                        e.isAltPressed && e.key == Key.DirectionUp -> WritingKey.MOVE_UP
-                        e.isAltPressed && e.key == Key.DirectionDown -> WritingKey.MOVE_DOWN
-                        ctrl || e.isAltPressed -> return@onPreviewKeyEvent false
-                        e.key == Key.DirectionDown || e.key == Key.DirectionUp -> {
-                            val result = layout ?: return@onPreviewKeyEvent false
-                            if ((grids.isEmpty() && previews.isEmpty()) || result.layoutInput.text != view.text) return@onPreviewKeyEvent false
-                            fun line(at: Int) = result.getLineForOffset(view.offsetMapping.originalToTransformed(at))
-                            val down = e.key == Key.DirectionDown
-                            val next = line(value.selection.end) + if (down) 1 else -1
-                            val table = grids.firstOrNull {
-                                val first = line(it.source.start)
-                                next in first until first + it.lines
-                            }?.source
-                            val drawing = previews.firstOrNull {
-                                val first = line(it.source.start)
-                                it.source.block && !it.source.revealed && next in first until first + it.lines
-                            }?.source
-                            val to = when {
-                                table != null -> if (down) table.cursor else table.lastLine
-                                drawing != null -> if (down) drawing.cursor else drawing.lastLine
-                                else -> return@onPreviewKeyEvent false
+                        val cmd = when {
+                            ctrl && e.key == Key.O -> {
+                                session.linkAt(value.selection.end)?.let(open) ?: return@onPreviewKeyEvent false
+                                return@onPreviewKeyEvent true
                             }
-                            val from = if (e.isShiftPressed) value.selection.start else to
-                            update(value.copy(selection = TextRange(from, to)))
-                            return@onPreviewKeyEvent true
+                            ctrl && e.key == Key.Z -> if (e.isShiftPressed) WritingKey.REDO else WritingKey.UNDO
+                            ctrl && e.key == Key.Y -> WritingKey.REDO
+                            ctrl && e.key == Key.Enter -> if (e.isShiftPressed) WritingKey.MOVE_UP else WritingKey.MOVE_DOWN
+                            e.isAltPressed && e.key == Key.DirectionUp -> WritingKey.MOVE_UP
+                            e.isAltPressed && e.key == Key.DirectionDown -> WritingKey.MOVE_DOWN
+                            ctrl || e.isAltPressed -> return@onPreviewKeyEvent false
+                            e.key == Key.DirectionDown || e.key == Key.DirectionUp -> {
+                                val result = layout ?: return@onPreviewKeyEvent false
+                                if ((grids.isEmpty() && previews.isEmpty()) || result.layoutInput.text != marked.text) return@onPreviewKeyEvent false
+                                fun line(at: Int) = result.getLineForOffset(view.offsetMapping.originalToTransformed(at))
+                                val down = e.key == Key.DirectionDown
+                                val next = line(value.selection.end) + if (down) 1 else -1
+                                val table = grids.firstOrNull {
+                                    val first = line(it.source.start)
+                                    next in first until first + it.lines
+                                }?.source
+                                val drawing = previews.firstOrNull {
+                                    val first = line(it.source.start)
+                                    it.source.block && !it.source.revealed && next in first until first + it.lines
+                                }?.source
+                                val to = when {
+                                    table != null -> if (down) table.cursor else table.lastLine
+                                    drawing != null -> if (down) drawing.cursor else drawing.lastLine
+                                    else -> return@onPreviewKeyEvent false
+                                }
+                                val from = if (e.isShiftPressed) value.selection.start else to
+                                update(value.copy(selection = TextRange(from, to)))
+                                return@onPreviewKeyEvent true
+                            }
+                            e.key == Key.Tab -> if (e.isShiftPressed) WritingKey.OUTDENT else WritingKey.INDENT
+                            e.key == Key.Enter -> if (e.isShiftPressed) WritingKey.CONTINUE else WritingKey.ENTER
+                            e.key == Key.Backspace -> WritingKey.BACKSPACE
+                            e.key == Key.Delete -> WritingKey.FORWARD_DELETE
+                            e.key == Key.DirectionLeft -> WritingKey.LEFT
+                            e.key == Key.DirectionRight -> WritingKey.RIGHT
+                            else -> return@onPreviewKeyEvent false
                         }
-                        e.key == Key.Tab -> if (e.isShiftPressed) WritingKey.OUTDENT else WritingKey.INDENT
-                        e.key == Key.Enter -> if (e.isShiftPressed) WritingKey.CONTINUE else WritingKey.ENTER
-                        e.key == Key.Backspace -> WritingKey.BACKSPACE
-                        e.key == Key.Delete -> WritingKey.FORWARD_DELETE
-                        e.key == Key.DirectionLeft -> WritingKey.LEFT
-                        e.key == Key.DirectionRight -> WritingKey.RIGHT
-                        else -> return@onPreviewKeyEvent false
+                        key(cmd, e.isShiftPressed)
+                    },
+                readOnly = locked,
+                textStyle = style,
+                visualTransformation = remember(marked) { VisualTransformation { raw ->
+                    if (raw.text == value.text) marked else TransformedText(raw, OffsetMapping.Identity)
+                } },
+                onTextLayout = { result ->
+                    val old = prior[0]
+                    if (old != null && old.first.layoutInput.text != marked.text &&
+                        result.layoutInput.text == marked.text && !scroll.isScrollInProgress &&
+                        (display.drawings.isNotEmpty() || previews.isNotEmpty())) {
+                        val start = old.first.getLineForVerticalPosition(scroll.value.toFloat())
+                        val offset = if (focused) value.selection.end else
+                            old.second.offsetMapping.transformedToOriginal(old.first.getLineStart(start))
+                        if (offset <= value.text.length) {
+                            val delta = previewScrollDelta(old.first, old.second, result, view, offset)
+                            if (delta != 0) scroll.dispatchRawDelta(delta.toFloat())
+                        }
                     }
-                    key(cmd, e.isShiftPressed)
+                    prior[0] = result to marked
+                    layout = result
                 },
-            readOnly = locked,
-            textStyle = style,
-            visualTransformation = remember(view) { VisualTransformation { raw ->
-                if (raw.text == value.text) view else TransformedText(raw, OffsetMapping.Identity)
-            } },
-            onTextLayout = { result ->
-                val old = prior[0]
-                if (old != null && old.first.layoutInput.text != view.text &&
-                    result.layoutInput.text == view.text && !scroll.isScrollInProgress &&
-                    (display.drawings.isNotEmpty() || previews.isNotEmpty())) {
-                    val start = old.first.getLineForVerticalPosition(scroll.value.toFloat())
-                    val offset = if (focused) value.selection.end else
-                        old.second.offsetMapping.transformedToOriginal(old.first.getLineStart(start))
-                    if (offset <= value.text.length) {
-                        val delta = previewScrollDelta(old.first, old.second, result, view, offset)
-                        if (delta != 0) scroll.dispatchRawDelta(delta.toFloat())
-                    }
-                }
-                prior[0] = result to view
-                layout = result
-            },
-            cursorBrush = SolidColor(colors.primary),
-        )
+                cursorBrush = SolidColor(colors.primary),
+            )
+        }
         if (value.text.isEmpty()) Text("Title and Markdown", color = colors.onSurfaceVariant)
     }
     if (focused && !locked) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+            SpellingMenu(spelling, session, ::apply)
             for ((name, cmd) in listOf("Outdent" to WritingKey.OUTDENT, "Indent" to WritingKey.INDENT,
                 "↑" to WritingKey.MOVE_UP, "↓" to WritingKey.MOVE_DOWN, "Undo" to WritingKey.UNDO,
                 "Redo" to WritingKey.REDO, "Continue" to WritingKey.CONTINUE)) {

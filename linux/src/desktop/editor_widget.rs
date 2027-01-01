@@ -6,6 +6,10 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 mod drawings;
+mod spelling;
+use super::clipboard;
+pub(super) use spelling::SpellingAction;
+use std::sync::Arc;
 mod tables;
 use adw::prelude::*;
 use commonplace_core::markdown::Id;
@@ -334,6 +338,13 @@ mod imp {
 
     #[derive(Default)]
     pub struct EditorWidget {
+        pub(super) clipboard_state:
+            RefCell<Option<(std::sync::Arc<commonplace_core::Core>, String, String)>>,
+        pub(super) notify: Callback<String>,
+        pub(super) spelling_word: Callback<(super::spelling::SpellingAction, String)>,
+        pub(super) spelling: RefCell<super::spelling::Check>,
+        pub(super) accepted: RefCell<HashSet<String>>,
+        pub dictionary: Cell<bool>,
         pub read_only: Cell<bool>,
         pub(super) table_views: RefCell<Vec<tables::View>>,
         pub table_revision: Cell<u64>,
@@ -383,6 +394,7 @@ mod imp {
 
     impl ObjectImpl for EditorWidget {
         fn dispose(&self) {
+            self.spelling.borrow_mut().cancel();
             if let Some((adjustment, handler)) = self.scroll_adjustment.borrow_mut().take() {
                 adjustment.disconnect(handler);
             }
@@ -419,6 +431,10 @@ mod imp {
         fn unroot(&self) {
             if let Some((adjustment, handler)) = self.viewport.take() {
                 adjustment.disconnect(handler);
+            }
+            let menu = self.spelling.borrow().menu.clone();
+            if let Some(menu) = menu {
+                menu.popdown();
             }
             self.parent_unroot();
         }
@@ -489,8 +505,54 @@ impl EditorWidget {
         imp.held.borrow_mut().take();
         imp.drag_origin.borrow_mut().take();
 
+        imp.spelling.borrow_mut().cancel();
+        let menu = imp.spelling.borrow_mut().menu.take();
+        if let Some(menu) = menu {
+            menu.popdown();
+        }
+        imp.spelling.borrow_mut().reset();
+        imp.accepted.borrow_mut().clear();
+        imp.clipboard_state.borrow_mut().take();
         *imp.editor.borrow_mut() = editor;
         self.rebuild_layout();
+    }
+
+    pub(super) fn set_context(
+        &self,
+        core: Arc<commonplace_core::Core>,
+        note: String,
+        space: String,
+        accepted: HashSet<String>,
+        dictionary: bool,
+    ) {
+        self.imp()
+            .clipboard_state
+            .replace(Some((core, note, space)));
+        let imp = self.imp();
+        if imp.dictionary.get() == dictionary
+            && *imp.accepted.borrow() == accepted
+            && !imp.spelling.borrow().text.is_empty()
+        {
+            return;
+        }
+        imp.dictionary.set(dictionary);
+        *imp.accepted.borrow_mut() = accepted;
+        if dictionary {
+            imp.spelling.borrow_mut().cancel();
+            imp.spelling.borrow_mut().reset();
+            self.relayout();
+        }
+        self.refresh_spelling();
+    }
+
+    pub(super) fn connect_error(&self, f: impl Fn(String) + 'static) {
+        self.imp().notify.replace(Some(Box::new(f)));
+    }
+
+    fn notify_error(&self, error: String) {
+        if let Some(f) = self.imp().notify.borrow().as_ref() {
+            f(error)
+        }
     }
 
     pub fn connect_edited(&self, f: impl Fn() + 'static) {
@@ -1223,6 +1285,7 @@ impl EditorWidget {
                 textures: &imp.images.borrow(),
             },
         );
+        self.underline_misspellings(&attributes, &pieces, start..end);
         layout.set_attributes(Some(&attributes));
         // A negative Pango indent moves only continuation rows. Measure after styling
         // and hiding syntax, since the drawn task box can replace several source bytes.
@@ -1867,6 +1930,7 @@ impl EditorWidget {
         *self.imp().editor.borrow_mut() = Some(editor);
         // What hides depends on the selection, so a move can change the layout too.
         if changed {
+            self.refresh_spelling();
             self.rebuild_for(reflow);
             let after = self.head().map(|head| {
                 let lines = self.imp().lines.borrow();
@@ -2160,8 +2224,19 @@ impl EditorWidget {
         if editor.selection().is_empty() {
             return false;
         }
-        self.clipboard().set_text(editor.selected_text());
-        true
+        clipboard::copy(
+            &self.clipboard(),
+            editor.selected_text(),
+            commonplace_core::markdown::clipboard::formatted_selection(
+                editor.text(),
+                editor.selection().range(),
+            ),
+            self.imp()
+                .clipboard_state
+                .borrow()
+                .as_ref()
+                .map(|(core, ..)| core.clone()),
+        )
     }
 
     fn paste(&self, clipboard: &gdk::Clipboard) {
@@ -2180,11 +2255,73 @@ impl EditorWidget {
         let Some(target) = target else { return };
         let w = self.clone();
         let clipboard = clipboard.clone();
+        let rich = clipboard
+            .formats()
+            .contain_mime_type(commonplace_core::markdown::clipboard::MIME);
+        let pictures = image_only(clipboard.formats());
         glib::spawn_future_local(async move {
-            if let Ok(Some(text)) = clipboard.read_text_future().await {
+            use commonplace_core::markdown::clipboard::Fragment;
+            let fragment = if rich {
+                clipboard::read(&clipboard).await
+            } else {
+                None
+            };
+            if let Some(fragment) = fragment {
+                w.paste_fragment(&target, fragment).await;
+            } else if pictures {
+                match clipboard.read_texture_future().await {
+                    Ok(Some(texture)) => {
+                        let encoded =
+                            gtk::gio::spawn_blocking(move || texture.save_to_png_bytes().to_vec())
+                                .await;
+                        if let Ok(bytes) = encoded
+                            && let Ok(fragment) = Fragment::image(bytes, "image/png".into())
+                        {
+                            w.paste_fragment(&target, fragment).await;
+                        } else {
+                            w.notify_error("Couldn't encode the pasted image".into());
+                        }
+                    }
+                    _ => w.notify_error("Couldn't read the clipboard image".into()),
+                }
+            } else if let Ok(Some(text)) = clipboard.read_text_future().await {
                 w.paste_text(&target, &text);
             }
         });
+    }
+
+    async fn paste_fragment(
+        &self,
+        target: &PasteTarget,
+        fragment: commonplace_core::markdown::clipboard::Fragment,
+    ) {
+        if !self.accepts_paste(target) {
+            return;
+        }
+        let active = self.imp().clipboard_state.borrow().clone();
+        let Some((core, note, space)) = active.filter(|_| !fragment.images.is_empty()) else {
+            self.paste_text(target, &fragment.markdown);
+            return;
+        };
+        if !self
+            .imp()
+            .editor
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|e| e.can_paste(&target.selection))
+        {
+            return;
+        }
+        let imported =
+            gtk::gio::spawn_blocking(move || core.paste_fragment(&note, &space, fragment)).await;
+        if !self.accepts_paste(target) {
+            return;
+        }
+        match imported {
+            Ok(Ok(markdown)) => self.paste_text(target, &markdown),
+            Ok(Err(e)) => self.notify_error(format!("Couldn't paste the image: {e}")),
+            Err(_) => self.notify_error("Paste interrupted".into()),
+        }
     }
 
     fn paste_text(&self, target: &PasteTarget, text: &str) {
@@ -2216,6 +2353,10 @@ impl EditorWidget {
             && self.select_cell_at(x, y)
         {
             self.imp().on_box.set(true);
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            return;
+        }
+        if gesture.current_button() == gdk::BUTTON_SECONDARY && self.spelling_menu(x, y) {
             gesture.set_state(gtk::EventSequenceState::Claimed);
             return;
         }
@@ -2760,7 +2901,6 @@ fn foreground(rgba: (f64, f64, f64, f64)) -> Vec<pango::Attribute> {
 }
 
 /// Whether a clipboard offers an image without text, as the existing editor prefers text.
-#[cfg(test)]
 fn image_only(formats: gdk::ContentFormats) -> bool {
     let formats = formats.union_deserialize_types();
     formats.contains_type(gdk::Texture::static_type()) && !formats.contains_type(glib::Type::STRING)
@@ -4872,6 +5012,124 @@ mod tests {
         w.type_text("~~~");
         assert!(w.imp().lines.borrow()[1].shaded);
         compare();
+    }
+
+    #[test]
+    #[ignore = "needs a graphical display"]
+    fn clipboard_copies_formatted_text_and_images_between_instances() {
+        gtk::test_synced(|| {
+            use commonplace_core::markdown::clipboard::{self as rich, Fragment};
+            let a = tempfile::tempdir().unwrap();
+            let b = tempfile::tempdir().unwrap();
+            let source = Arc::new(commonplace_core::Core::open(a.path()).unwrap());
+            let other = Arc::new(commonplace_core::Core::open(b.path()).unwrap());
+            let note = source.call(serde_json::json!({"op":"capture","body":"Source"}));
+            let destination = other.call(serde_json::json!({"op":"capture","body":"Before paste"}));
+            let data = texture(16, 24).save_to_png_bytes().to_vec();
+            let original = source
+                .paste_fragment(
+                    note["id"].as_str().unwrap(),
+                    note["space"].as_str().unwrap(),
+                    Fragment::image(data.clone(), "image/png".into()).unwrap(),
+                )
+                .unwrap();
+            let original = rich::image_targets(&original)
+                .pop_first()
+                .unwrap()
+                .to_string();
+            let selection = format!("## Heading\n\n**Before** ![[{original}|Caption]] after\n");
+            let first = widget("|").unwrap();
+            first.set_editor(Some(Editor::new(Body::detached(&selection))));
+            let second = widget("|Before paste").unwrap();
+            for (editor, core, note) in [
+                (&first, source, &note),
+                (&second, other.clone(), &destination),
+            ] {
+                editor.set_context(
+                    core,
+                    note["id"].as_str().unwrap().into(),
+                    note["space"].as_str().unwrap().into(),
+                    HashSet::new(),
+                    false,
+                );
+                editor.edit(|e| e.select(0, e.text().len()));
+            }
+            let system = first.clipboard();
+            first.copy();
+            assert!(system.formats().contain_mime_type(rich::MIME));
+            let context = glib::MainContext::default();
+            let (text, html) = context.block_on(async {
+                let text = system.read_text_future().await.unwrap().unwrap();
+                let (input, _) = system
+                    .read_future(&["text/html"], glib::Priority::DEFAULT)
+                    .await
+                    .unwrap();
+                let (buffer, len, error) = input
+                    .read_all_future(vec![0; 4096], glib::Priority::DEFAULT)
+                    .await
+                    .unwrap();
+                assert!(error.is_none());
+                (text, String::from_utf8(buffer[..len].to_vec()).unwrap())
+            });
+            assert_eq!(text.as_str(), selection);
+            assert!(html.contains("<strong>Before</strong>"));
+            assert!(html.contains("src=\"data:image/png;base64,"));
+            assert!(html.contains("alt=\"Caption\""));
+            let until = |expected: &str| {
+                let end = std::time::Instant::now() + std::time::Duration::from_secs(8);
+                while !second.source().contains(expected) {
+                    assert!(
+                        std::time::Instant::now() < end,
+                        "paste timed out: {}",
+                        second.source()
+                    );
+                    context.iteration(false);
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+            };
+            second.paste(&system);
+            until("Caption");
+            let pasted = second.source();
+            let imported = rich::image_targets(&pasted)
+                .pop_first()
+                .unwrap()
+                .to_string();
+            assert_ne!(original, imported);
+            assert_eq!(pasted, selection.replace(&original, &imported));
+            assert_eq!(
+                other.clipboard_fragment(pasted.clone()).unwrap().0.images[0].bytes,
+                data
+            );
+            second.edit(|e| assert!(e.undo()));
+            assert_eq!(second.source(), "Before paste");
+            second.paste(&system);
+            until("Caption");
+            assert_eq!(second.source(), pasted);
+            first.edit(|e| e.select(15, 19));
+            first.copy();
+            assert_eq!(
+                context
+                    .block_on(system.read_text_future())
+                    .unwrap()
+                    .as_deref(),
+                Some("efor")
+            );
+            assert_eq!(
+                context.block_on(clipboard::read(&system)).unwrap().markdown,
+                "**efor**"
+            );
+            second.edit(|e| e.select(0, e.text().len()));
+            system.set_texture(&texture(18, 14));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            second.paste(&system);
+            while second.source() == pasted {
+                assert!(std::time::Instant::now() < deadline);
+                context.iteration(false);
+            }
+            assert_eq!(rich::image_targets(&second.source()).len(), 1);
+            second.edit(|e| assert!(e.undo()));
+            assert_eq!(second.source(), pasted);
+        });
     }
 
     fn verify_interactions() {

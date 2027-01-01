@@ -17,6 +17,7 @@ mod capture;
 mod chart;
 mod chat;
 mod checkbox;
+mod clipboard;
 mod details;
 mod editor_widget;
 mod files;
@@ -292,6 +293,24 @@ impl Workspace {
         );
         action(
             w,
+            "dictionary",
+            &[],
+            glib::clone!(
+                #[weak]
+                ui,
+                move || {
+                    if ui.save()
+                        && !ui.current.borrow().is_null()
+                        && let Some(note) =
+                            ui.request(ui.spelling_request("spelling_dictionary", None))
+                    {
+                        ui.open(note["id"].as_str());
+                    }
+                }
+            ),
+        );
+        action(
+            w,
             "link",
             &["<Ctrl><Shift>c"],
             glib::clone!(
@@ -537,6 +556,24 @@ impl Workspace {
             #[weak]
             ui,
             move |range| forms::pick_link(&ui, range)
+        ));
+        l.editor.connect_error(glib::clone!(
+            #[weak]
+            ui,
+            move |message| ui.toast(&message)
+        ));
+        l.editor.connect_spelling_word(glib::clone!(
+            #[weak]
+            ui,
+            move |action, word| {
+                let op = match action {
+                    editor_widget::SpellingAction::AddToSpace => "spelling_add",
+                    editor_widget::SpellingAction::IgnoreInNote => "spelling_ignore",
+                };
+                if ui.request(ui.spelling_request(op, Some(word))).is_some() {
+                    ui.refresh_spelling();
+                }
+            }
         ));
         l.editor.connect_edited(glib::clone!(
             #[weak]
@@ -884,7 +921,40 @@ impl Workspace {
         if note.is_null() && !old.is_null() {
             self.layout.editor.set_editor(None);
         } else if !note.is_null() {
+            self.refresh_spelling();
             self.refresh_editor_resources(true);
+        }
+    }
+
+    fn spelling_request(&self, op: &str, word: Option<String>) -> Value {
+        let note = self.current.borrow();
+        let mut request = json!({"op":op,"id":note["id"],"space":note["space"]});
+        if let Some(word) = word {
+            request["word"] = word.into();
+        }
+        request
+    }
+
+    fn refresh_spelling(&self) {
+        if self.current.borrow()["trashed"] == true {
+            return;
+        }
+        let req = self.spelling_request("spelling", None);
+        if let Some(response) = self.request(req.clone()) {
+            let words = response["words"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            self.layout.editor.set_context(
+                self.core.clone(),
+                req["id"].as_str().unwrap_or_default().to_owned(),
+                response["space"].as_str().unwrap_or_default().to_owned(),
+                words,
+                response["dictionary"] == true,
+            );
         }
     }
 

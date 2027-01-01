@@ -271,6 +271,7 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
     menu_model.append(Some("Journal prompts"), Some("win.prompts"));
     menu_model.append(Some("Trash"), Some("win.trash"));
     menu_model.append(Some("Find a note"), Some("win.find"));
+    menu_model.append(Some("Edit space dictionary…"), Some("win.dictionary"));
     menu_model.append(Some("Copy note link"), Some("win.link"));
     menu_model.append(Some("Spaces and devices"), Some("win.spaces"));
     menu_model.append(Some("Sync now"), Some("win.sync"));

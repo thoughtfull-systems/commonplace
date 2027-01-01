@@ -211,6 +211,12 @@ fun Editor(
                 @Composable fun option(name: String, click: () -> Unit) {
                     DropdownMenuItem(text = { Text(name) }, onClick = { menu = false; click() })
                 }
+                option("Edit space dictionary…") {
+                    perform {
+                        val dictionary = library.call("spelling_dictionary", "id" to id, "space" to current.space)
+                        open(dictionary.getString("id"))
+                    }
+                }
                 option("Chat") { perform { chat() } }
                 if (current.kind == "memo") option("Make task") {
                     perform { note = library.convert(id, "task") }
@@ -332,7 +338,7 @@ fun Editor(
                             Modifier.fillMaxWidth().height(if (current.opensInPreview) readingHeight else 345.dp).classicPanel().padding(2.dp),
                             open = ::navigate)
                     } else LiveMarkdown(
-                        session, draft, targets, current.trashed && !dirty, library, status.generation,
+                        session, draft, targets, current.trashed && !dirty, library, status.generation, current,
                         changed = { draft = it }, pick = ::pickLink,
                         follow = { target ->
                             when {

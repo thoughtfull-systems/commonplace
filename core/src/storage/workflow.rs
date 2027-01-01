@@ -372,6 +372,7 @@ impl Store {
                     "archived" | "trashed" => {
                         set_group_flag(doc, &map, &key, &members, name, value == true)?;
                     }
+                    "body" => editor::save_body(&map, value.as_str().ok_or("Expected Markdown")?)?,
                     _ if value.is_null() => map.delete(name)?,
                     _ => map.insert(name, LoroValue::from(value))?,
                 }

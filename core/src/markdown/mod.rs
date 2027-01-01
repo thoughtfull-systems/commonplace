@@ -1,10 +1,12 @@
 //! Render the Markdown dialect shared with Zibaldone for both clients.
-mod body;
+pub(crate) mod body;
 pub use body::{Alignment, Id, ListTable, note_uri_target};
 pub use render::{Image, math_scale};
+pub mod clipboard;
 pub mod editing;
 pub mod editor;
 mod pipe_tables;
+pub mod spelling;
 pub(crate) use body::wikilinks;
 mod lists;
 pub use lists::{ListKey, list_edit};

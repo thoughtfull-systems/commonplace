@@ -10,6 +10,33 @@ import org.junit.rules.TemporaryFolder
 class LibraryTest {
     @get:Rule val data = TemporaryFolder()
 
+    @Test fun clipboardCarriesOriginalImageAndDictionaryChangesStayOutOfTheDraft() = runBlocking {
+        Library(data.newFolder()).use { source ->
+            val note = source.capture("Original")
+            val bytes = java.util.Base64.getDecoder().decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+            val embed = requireNotNull(source.importClipboard(note, bytes, true))
+            val rich = requireNotNull(source.copyClipboard("**Bold** $embed"))
+            assertTrue(rich.html.contains("<strong>Bold</strong>"))
+            assertTrue(rich.html.contains("data:image/png;base64,"))
+            Library(data.newFolder()).use { library ->
+                val other = library.capture("Destination")
+                val pasted = requireNotNull(library.importClipboard(other, rich.fragment, false))
+                assertNotEquals("**Bold** $embed", pasted)
+                assertEquals(pasted, library.importClipboard(other, rich.fragment, false))
+                assertEquals(1, library.list(kind = "file").size)
+                assertNull(library.importClipboard(other, byteArrayOf(1, 2, 3), false))
+                library.call("spelling_ignore", "id" to other.id, "word" to "Quxley")
+                library.call("spelling_add", "id" to other.id, "word" to "Zibaldone")
+                val config = library.call("spelling", "id" to other.id)
+                assertEquals(2, config.getJSONArray("words").length())
+                val book = library.call("spelling_dictionary", "id" to other.id)
+                assertTrue(book.getString("body").endsWith("Zibaldone"))
+                assertEquals(other, library.get(other.id))
+            }
+        }
+    }
+
     @Test fun shareSubjectAndBody() {
         assertEquals("Title\n\nText", sharedText("Title", "Text"))
         assertEquals("Title\nText", sharedText("Title", "Title\nText"))
