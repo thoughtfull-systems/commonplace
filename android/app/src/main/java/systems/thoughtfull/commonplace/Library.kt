@@ -155,7 +155,9 @@ class Library(directory: File) : AutoCloseable {
         kind: String? = null, project: String? = null, backlinks: String? = null,
         series: String? = null, journal: String? = null, kinds: List<String>? = null,
         inInbox: Boolean? = null, entryFrom: String? = null, entryThrough: String? = null,
+        linkPicker: Boolean = false,
     ) = call("list", "today" to LocalDate.now().toString(), "view" to view, "space" to space, "query" to text.trim().ifEmpty { null },
+        "link-picker" to linkPicker,
         "kind" to kind, "project" to project, "backlinks" to backlinks,
         "series" to series, "journal" to journal, "kinds" to kinds?.let(::JSONArray), "inbox" to inInbox,
         "entry-from" to entryFrom, "entry-through" to entryThrough).objects("notes") { it.note() }

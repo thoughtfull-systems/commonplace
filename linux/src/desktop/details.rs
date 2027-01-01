@@ -198,7 +198,7 @@ impl Workspace {
         }
     }
 
-    fn change(self: &Rc<Self>, mut request: Value) {
+    pub(super) fn change(self: &Rc<Self>, mut request: Value) {
         if !self.save() || self.current.borrow().is_null() {
             return;
         }
@@ -214,6 +214,12 @@ impl Workspace {
                     self.remember();
                     self.open(Some(id));
                 }
+            }
+            _ if self.current.borrow()["kind"] == "project"
+                && request["id"] != self.current.borrow()["id"] =>
+            {
+                let project = self.current.borrow()["id"].clone();
+                self.reload(project.as_str());
             }
             _ => self.reload(None),
         }
@@ -346,6 +352,7 @@ pub(super) fn connect(ui: &Rc<Workspace>) {
 pub(super) struct Panel {
     pub heading: gtk::Box,
     pub related: gtk::ScrolledWindow,
+    pub tasks: gtk::Box,
     pub back: gtk::Button,
     rows: gtk::Box,
     menu: gtk::MenuButton,
@@ -409,6 +416,11 @@ impl Panel {
             .build();
         Self {
             heading,
+            tasks: gtk::Box::builder()
+                .orientation(Vertical)
+                .spacing(6)
+                .css_classes(["cp-task-list"])
+                .build(),
             related,
             back,
             rows,
@@ -577,6 +589,13 @@ impl Panel {
         }
         self.menu.set_menu_model(Some(&menu));
         ui.layout.editor.set_read_only(trashed);
+        if (project || task) && !trashed {
+            self.done.set_visible(false);
+            self.details.set_visible(false);
+            self.add.set_visible(false);
+            self.state
+                .set_label(if project { "Project" } else { "Task" });
+        }
         self.relations(ui, note);
     }
 
@@ -590,21 +609,6 @@ impl Panel {
     fn relations(&self, ui: &Rc<Workspace>, note: &Value) {
         while let Some(row) = self.rows.first_child() {
             self.rows.remove(&row);
-        }
-        if note["kind"] == "project" && note["trashed"] != true {
-            let result = ui
-                .request(json!({"op":"list","project":note["id"]}))
-                .unwrap_or_default();
-            if let Some(tasks) = result["notes"].as_array() {
-                let complete = tasks.iter().filter(|n| n["completed"] == true).count();
-                self.group(&format!(
-                    "Tasks   ·   {complete} of {} complete",
-                    tasks.len()
-                ));
-                for (index, child) in tasks.iter().enumerate() {
-                    self.relation(ui, child, Some((index, tasks.len())));
-                }
-            }
         }
         if note["trashed"] != true && matches!(note["kind"].as_str(), Some("journal" | "series")) {
             let series = note["kind"] == "series";
@@ -673,7 +677,12 @@ impl Panel {
         }
     }
 
-    fn relation(&self, ui: &Rc<Workspace>, note: &Value, member: Option<(usize, usize)>) {
+    pub(super) fn relation(
+        &self,
+        ui: &Rc<Workspace>,
+        note: &Value,
+        member: Option<(usize, usize)>,
+    ) {
         let id = &note["id"];
         let row = gtk::Box::new(Horizontal, 4);
         if member.is_some() {
@@ -692,6 +701,7 @@ impl Panel {
             row.append(&done);
         }
         let label = layout::label(title(note), "body");
+        label.add_css_class("cp-task-title");
         let subtitle = summary(&ui.core, note);
         let content = gtk::Box::new(Vertical, 2);
         content.append(&label);
@@ -704,13 +714,22 @@ impl Panel {
             .css_classes(["flat"])
             .tooltip_text(title(note))
             .build();
-        let target = id.as_str().unwrap_or_default().to_string();
-        open.connect_clicked(glib::clone!(
+        label.connect_label_notify(glib::clone!(
             #[weak]
-            ui,
-            move |_| ui.visit(&target)
+            open,
+            move |label| open.set_tooltip_text(Some(&label.text()))
         ));
-        row.append(&open);
+        if member.is_some() {
+            row.append(&ui.work.title_widget(ui, note, &open));
+        } else {
+            let target = id.as_str().unwrap_or_default().to_owned();
+            open.connect_clicked(glib::clone!(
+                #[weak]
+                ui,
+                move |_| ui.visit(&target)
+            ));
+            row.append(&open);
+        }
         if let Some((index, len)) = member.filter(|(_, len)| *len > 1) {
             for (direction, icon, available) in [
                 ("up", "go-up-symbolic", index > 0),
@@ -731,6 +750,10 @@ impl Panel {
                 row.append(&button);
             }
         }
-        self.rows.append(&row);
+        if member.is_some() {
+            self.tasks.append(&row);
+        } else {
+            self.rows.append(&row);
+        }
     }
 }

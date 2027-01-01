@@ -551,7 +551,7 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
     let editor = editor_widget::EditorWidget::default();
     editor.add_css_class("cp-note-editor");
     editor.set_hexpand(true);
-    editor.set_vexpand(true);
+    editor.set_vexpand(false);
     editor.update_property(&[gtk::accessible::Property::Label("Markdown body")]);
     let page = gtk::Box::new(Vertical, 0);
     let doc = gtk::Box::new(Vertical, 12);
@@ -606,7 +606,10 @@ pub(super) fn build(app: &adw::Application) -> (adw::ApplicationWindow, Layout) 
     pdf_viewer
         .widget
         .connect_visible_notify(move |_| update_placeholder(()));
-    let writing = scroll(&editor);
+    let column_body = gtk::Box::new(Vertical, 0);
+    column_body.append(&editor);
+    column_body.append(&panel_controls.tasks);
+    let writing = scroll(&column_body);
     writing.add_css_class("classic-panel");
     doc.append(&writing);
     doc.append(&panel_controls.related);

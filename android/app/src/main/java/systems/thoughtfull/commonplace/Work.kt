@@ -144,9 +144,9 @@ fun NotePicker(
     LaunchedEffect(query, status.generation) {
         try {
             if (query.isNotBlank()) delay(140)
-            matches = library.list(kind = kind, space = space, text = query)
+            matches = library.list(kind = kind, space = space, text = query, linkPicker = createLink)
                 .filter { it.id != exclude && (kind == null || (!it.archived && !it.completed)) }
-                .let { notes -> if (createLink) notes.sortedBy { it.archived } else notes }
+                .let { notes -> if (createLink) notes.take(20) else notes }
             error = null
         } catch (e: CancellationException) {
             throw e
@@ -175,8 +175,10 @@ fun NotePicker(
                         items(rows, key = { it.id }) { note ->
                             Column(Modifier.fillMaxWidth().clickable(enabled = !create.busy) { choose(note) }.padding(vertical = 10.dp)) {
                                 Text(note.displayTitle, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                val recurring = createLink && (note.series != null || note.kind == "series")
                                 Label(note.kind.caption() + "  ·  " + status.spaceName(note.space) +
-                                    if (note.archived) "  ·  Archived" else "")
+                                    (if (recurring) "  ·  Recurring" else "") +
+                                    (if (note.archived) "  ·  Archived" else ""))
                             }
                             HorizontalDivider()
                         }

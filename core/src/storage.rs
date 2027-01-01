@@ -281,7 +281,7 @@ impl Space {
             doc.import(&fs::read(file)?)?;
         }
         let index = Connection::open_in_memory()?;
-        index.execute_batch("CREATE VIRTUAL TABLE search USING fts5(id UNINDEXED, body, tokenize='unicode61 remove_diacritics 2')")?;
+        index.execute_batch("CREATE VIRTUAL TABLE search USING fts5(id UNINDEXED, title, body, tokenize='unicode61 remove_diacritics 2')")?;
         let space = Self {
             doc,
             path,
@@ -323,8 +323,8 @@ impl Space {
                 }
             }
             self.index.execute(
-                "INSERT INTO search(id,body) VALUES(?1,?2)",
-                params![id, text],
+                "INSERT INTO search(id,title,body) VALUES(?1,?2,?3)",
+                params![id, title(&text), text],
             )?;
         }
         Ok(())
@@ -454,12 +454,17 @@ impl Space {
         })
     }
     fn matching_ids(&self, query: &str) -> Result<Vec<String>> {
+        self.search_hits(query, false)
+            .map(|hits| hits.into_iter().map(|(id, _)| id).collect())
+    }
+
+    fn search_hits(&self, query: &str, links: bool) -> Result<Vec<(String, f64)>> {
         if query.trim().is_empty() {
             return Ok(self
                 .doc
                 .get_map("notes")
                 .keys()
-                .map(|k| k.to_string())
+                .map(|k| (k.to_string(), 0.0))
                 .collect());
         }
         // Treat user terms literally and support prefix search while typing.
@@ -468,11 +473,15 @@ impl Space {
             .map(|s| format!("\"{}\"*", s.replace('"', "\"\"")))
             .collect::<Vec<_>>()
             .join(" AND ");
-        let mut stmt = self
-            .index
-            .prepare("SELECT id FROM search WHERE search MATCH ?1")?;
+        // Match the title ten times as strongly as the body in the link picker.
+        let sql = if links {
+            "SELECT id, bm25(search, 0.0, 10.0, 1.0) FROM search WHERE search MATCH ?1"
+        } else {
+            "SELECT id, 0.0 FROM search WHERE search MATCH ?1"
+        };
+        let mut stmt = self.index.prepare(sql)?;
         Ok(stmt
-            .query_map([expr], |row| row.get(0))?
+            .query_map([expr], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?)
     }
 }

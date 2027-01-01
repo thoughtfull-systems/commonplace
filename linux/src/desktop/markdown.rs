@@ -240,13 +240,17 @@ pub(super) fn reply(panel: &gtk::Box, source: &str) {
 }
 
 /// The editor tracks requested embeds and discards results after a note switch.
-pub(super) fn load_media(ui: &Workspace, titles: &HashMap<Id, LinkTitle>, reload: bool) {
+pub(super) fn load_media(
+    ui: &Workspace,
+    editor: &editor_widget::EditorWidget,
+    titles: &HashMap<Id, LinkTitle>,
+    reload: bool,
+) {
     use super::tables;
     use commonplace_core::markdown::editing::Drawing;
     use commonplace_core::markdown::editor::display::ImageSize;
 
     static WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
-    let editor = &ui.layout.editor;
     let session = editor.session();
     let (generation, images) = editor.image_requests(reload);
     for id in images {

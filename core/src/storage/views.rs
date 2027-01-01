@@ -140,12 +140,15 @@ impl Store {
             .as_str()
             .map(|id| self.note(id))
             .transpose()?;
+        let picker = req["link-picker"] == true;
+        let query = req["query"].as_str().unwrap_or("").trim();
         let mut result = Vec::new();
+        let mut scores = HashMap::new();
         for (space, s) in &self.spaces {
             if scope.is_some_and(|v| v != space) {
                 continue;
             }
-            for key in s.matching_ids(req["query"].as_str().unwrap_or(""))? {
+            for (key, rank) in s.search_hits(query, picker)? {
                 let (current, map) = self.find(&key)?;
                 if current != space {
                     continue;
@@ -220,6 +223,9 @@ impl Store {
                     }
                     _ => {}
                 }
+                if picker {
+                    scores.insert(key, rank);
+                }
                 self.add_file_availability(&mut n);
                 result.push(n);
             }
@@ -255,6 +261,27 @@ impl Store {
                         .as_str()
                         .or_else(|| n["scheduled-on"].as_str())
                         .unwrap_or("9999-12-31")
+                }
+                if picker {
+                    let exact = |n: &Value| {
+                        n["title"]
+                            .as_str()
+                            .is_some_and(|title| title.eq_ignore_ascii_case(query))
+                    };
+                    return (a["archived"] == true)
+                        .cmp(&(b["archived"] == true))
+                        .then_with(|| exact(b).cmp(&exact(a)))
+                        .then_with(|| {
+                            let score = |n: &Value| {
+                                scores
+                                    .get(n["id"].as_str().unwrap_or_default())
+                                    .copied()
+                                    .unwrap_or_default()
+                            };
+                            score(a).total_cmp(&score(b))
+                        })
+                        .then_with(|| b["modified"].as_i64().cmp(&a["modified"].as_i64()))
+                        .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()));
                 }
                 group(a)
                     .cmp(&group(b))
@@ -293,6 +320,33 @@ mod tests {
             "Read [[{first}|the **original**]] and ![[{second}|caption]]. [Again](commonplace:note/{first})\n\ncommonplace:note/{third}. `[[{example}]]`\n\n```\ncommonplace:note/{example}\n```"
         );
         assert_eq!(links(&body), vec![first, second, third]);
+    }
+
+    #[test]
+    fn picker_prefers_active_titles_then_body_matches_then_archived_notes() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut db = Store::open(tmp.path())?;
+        let create =
+            |db: &mut Store, text: &str| db.write("create", &json!({"kind":"memo","body":text}));
+        let exact = create(&mut db, "# Garden")?;
+        let title = create(&mut db, "Garden tools")?;
+        let body = create(&mut db, "Tools\nIn the garden")?;
+        let archived = create(&mut db, "Garden")?;
+        db.write("update", &json!({"id":archived["id"],"archived":true}))?;
+        let found = db.list(&json!({"link-picker":true,"query":" GARDEN "}))?;
+        let ids = found["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| &n["id"])
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ids,
+            [&exact["id"], &title["id"], &body["id"], &archived["id"]]
+        );
+        let recent = db.list(&json!({"link-picker":true}))?;
+        assert_eq!(recent["notes"][3]["id"], archived["id"]);
+        Ok(())
     }
 
     #[test]

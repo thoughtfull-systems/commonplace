@@ -117,3 +117,15 @@ statuspage image { color: var(--accent-color); }
 .cp-table-code { background-color: alpha(currentColor, 0.08); padding: 4px 6px;
   border-radius: 3px; }
 .cp-table-quote { border-left: 3px solid alpha(currentColor, 0.25); padding-left: 8px; }
+
+.cp-type-pill {
+  background: alpha(currentColor, 0.08);
+  border-radius: 12px;
+  padding: 2px 8px;
+  font-size: 0.9em;
+}
+.cp-archived label.title { opacity: 0.6; font-style: italic; }
+.cp-work-header, .cp-task-list { font-family: initial; font-size: initial; }
+.cp-work-header button { padding: 4px 7px; }
+.cp-task-list { padding: 16px 24px; }
+.cp-task-drawer-editor { font-size: 16px; }

@@ -34,6 +34,7 @@ mod tables;
 mod tests;
 mod tray;
 mod weekly;
+mod work;
 
 const APP_ID: &str = if cfg!(feature = "production") {
     "systems.thoughtfull.CommonplaceNext"
@@ -156,6 +157,7 @@ struct Workspace {
     core: Arc<Core>,
     window: adw::ApplicationWindow,
     layout: layout::Layout,
+    work: work::Area,
     capture: capture::Capture,
     inbox: RefCell<Option<Rc<inbox::Session>>>,
     workspace_views: Cell<[&'static str; 3]>,
@@ -178,6 +180,7 @@ impl Workspace {
         let ui = Rc::new(Self {
             core,
             window,
+            work: work::Area::new(&layout.editor),
             layout,
             capture: capture::Capture::new(app),
             inbox: RefCell::default(),
@@ -203,6 +206,7 @@ impl Workspace {
         let w = &self.window;
         self.capture.connect(ui);
         details::connect(ui);
+        ui.work.connect(ui);
         weekly::connect(ui);
         self.layout.file_notes_toggle.connect_toggled(glib::clone!(
             #[weak]
@@ -523,7 +527,12 @@ impl Workspace {
                 #[weak]
                 ui,
                 move || {
-                    if !ui.layout.editor.is_focus() || !ui.layout.editor.follow_link_at_caret() {
+                    let editor = if ui.work.editing_task() {
+                        &ui.work.editor
+                    } else {
+                        &ui.layout.editor
+                    };
+                    if !editor.is_focus() || !editor.follow_link_at_caret() {
                         let _ =
                             gtk::prelude::WidgetExt::activate_action(&ui.window, "win.find", None);
                     }
@@ -533,24 +542,7 @@ impl Workspace {
         l.editor.connect_open_link(glib::clone!(
             #[weak]
             ui,
-            move |target| {
-                use commonplace_core::markdown::editing::LinkTarget;
-                match target {
-                    LinkTarget::Note(id) => ui.visit(&id.to_string()),
-                    LinkTarget::NoteFragment(id, fragment) => ui.visit(&format!("{id}#{fragment}")),
-                    LinkTarget::Web(url) => {
-                        if let Some(id) = url.strip_prefix("commonplace:note/") {
-                            ui.visit(id);
-                        } else if url.starts_with("http://") || url.starts_with("https://") {
-                            gtk::UriLauncher::new(&url).launch(
-                                Some(&ui.window),
-                                None::<&gio::Cancellable>,
-                                |_| {},
-                            );
-                        }
-                    }
-                }
-            }
+            move |target| ui.follow_target(target)
         ));
         l.editor.connect_pick_link(glib::clone!(
             #[weak]
@@ -587,6 +579,25 @@ impl Workspace {
                 }
             }
         ));
+    }
+
+    fn follow_target(self: &Rc<Self>, target: commonplace_core::markdown::editing::LinkTarget) {
+        use commonplace_core::markdown::editing::LinkTarget;
+        match target {
+            LinkTarget::Note(id) => self.visit(&id.to_string()),
+            LinkTarget::NoteFragment(id, fragment) => self.visit(&format!("{id}#{fragment}")),
+            LinkTarget::Web(url) => {
+                if let Some(id) = url.strip_prefix("commonplace:note/") {
+                    self.visit(id);
+                } else if url.starts_with("http://") || url.starts_with("https://") {
+                    gtk::UriLauncher::new(&url).launch(
+                        Some(&self.window),
+                        None::<&gio::Cancellable>,
+                        |_| {},
+                    );
+                }
+            }
+        }
     }
 
     fn open(self: &Rc<Self>, id: Option<&str>) {
@@ -740,6 +751,7 @@ impl Workspace {
         let today = Local::now().date_naive();
         if (force || status["generation"] != old["generation"] || self.today.get() != today)
             && !self.dirty.get()
+            && !self.work.dirty.get()
         {
             self.today.set(today);
             drop(status);
@@ -749,6 +761,9 @@ impl Workspace {
     }
 
     fn reload(self: &Rc<Self>, desired: Option<&str>) {
+        if !self.work.save(self) {
+            return;
+        }
         let l = &self.layout;
         let status = self.status.borrow();
         let view = l.view();
@@ -843,7 +858,8 @@ impl Workspace {
         self.loading.set(false);
         l.file_preview.display(&self.core, &selected);
         l.pdf_viewer.display(self, &selected);
-        self.load(selected);
+        self.load(selected.clone());
+        self.work.display(self, &selected);
     }
 
     fn restore_notes_pane(&self, selected: &Value) {
@@ -950,7 +966,11 @@ impl Workspace {
         if self.current.borrow()["trashed"] == true {
             return;
         }
-        let req = self.spelling_request("spelling", None);
+        self.configure_spelling(&self.layout.editor, &self.current.borrow());
+    }
+
+    fn configure_spelling(&self, editor: &editor_widget::EditorWidget, note: &Value) {
+        let req = json!({"op":"spelling","id":note["id"],"space":note["space"]});
         if let Some(response) = self.request(req.clone()) {
             let words = response["words"]
                 .as_array()
@@ -959,7 +979,7 @@ impl Workspace {
                 .filter_map(Value::as_str)
                 .map(str::to_owned)
                 .collect();
-            self.layout.editor.set_context(
+            editor.set_context(
                 self.core.clone(),
                 req["id"].as_str().unwrap_or_default().to_owned(),
                 response["space"].as_str().unwrap_or_default().to_owned(),
@@ -970,7 +990,10 @@ impl Workspace {
     }
 
     fn refresh_editor_resources(&self, reload: bool) {
-        let body = self.layout.editor.source();
+        self.load_titles(&self.layout.editor, reload);
+    }
+    fn load_titles(&self, editor: &editor_widget::EditorWidget, reload: bool) {
+        let body = editor.source();
         let names = if body.contains("[[") || body.contains("commonplace:note/") {
             commonplace_core::markdown::editor::titles(&body, |id| {
                 call(&self.core, json!({"op":"get","id":id})).ok()
@@ -978,12 +1001,15 @@ impl Workspace {
         } else {
             Default::default()
         };
-        self.layout.editor.set_titles(names.clone());
-        markdown::load_media(self, &names, reload);
+        editor.set_titles(names.clone());
+        markdown::load_media(self, editor, &names, reload);
     }
 
     fn save(&self) -> bool {
         self.save_after.set(None);
+        if !self.work.save(self) {
+            return false;
+        }
         if !self.dirty.get() {
             return true;
         }
@@ -1024,20 +1050,23 @@ impl Workspace {
                 #[weak]
                 ui,
                 move |_, choice| {
-                    if choice == "cancel" || !ui.dirty.get() {
+                    if choice == "cancel" || !ui.dirty.get() && !ui.work.dirty.get() {
                         return;
                     }
                     if choice == "copy"
                         && ui
                             .request(json!({
-                                "op":"capture","body":ui.layout.editor.source()
+                                "op":"capture","body":if ui.work.dirty.get(){ui.work.editor.source()}else{ui.layout.editor.source()}
                             }))
                             .is_none()
                     {
                         return;
                     }
                     ui.save_after.set(None);
-                    ui.dirty.set(false);
+                    if ui.work.dirty.get() {
+                        ui.work.discard_task();
+                        if !ui.save() {return;}
+                    }else {ui.dirty.set(false);}
                     ui.layout.recover.set_visible(false);
                     let id = ui.current.borrow()["id"].as_str().map(str::to_owned);
                     ui.current.take();

@@ -11,6 +11,7 @@ use super::clipboard;
 pub(super) use spelling::SpellingAction;
 use std::sync::Arc;
 mod tables;
+mod work_layout;
 use adw::prelude::*;
 use commonplace_core::markdown::Id;
 use commonplace_core::markdown::editing::{Drawing, LinkTarget, link_at, link_span_at};
@@ -338,6 +339,9 @@ mod imp {
 
     #[derive(Default)]
     pub struct EditorWidget {
+        pub(super) work: super::work_layout::Controls,
+        pub body_hint: Cell<bool>,
+        pub hint_button: std::cell::OnceCell<gtk::Button>,
         pub(super) clipboard_state:
             RefCell<Option<(std::sync::Arc<commonplace_core::Core>, String, String)>>,
         pub(super) notify: Callback<String>,
@@ -415,7 +419,11 @@ mod imp {
             self.parent_root();
             // The editor scrolls to its caret. GTK would scroll to the whole widget's top when
             // focus returns from another pane, since it doesn't know where the caret is.
-            if let Some(viewport) = self.obj().parent().and_downcast::<gtk::Viewport>() {
+            if let Some(viewport) = self
+                .obj()
+                .ancestor(gtk::Viewport::static_type())
+                .and_downcast::<gtk::Viewport>()
+            {
                 viewport.set_scroll_to_focus(false);
                 if let Some(adjustment) = viewport.vadjustment() {
                     let weak = self.obj().downgrade();
@@ -456,6 +464,7 @@ mod imp {
         fn size_allocate(&self, width: i32, _height: i32, _baseline: i32) {
             self.obj().lay_out(width);
             tables::allocate(&self.lines.borrow());
+            self.work.allocate(width);
             self.obj().update_im_cursor();
         }
 
@@ -519,7 +528,18 @@ impl EditorWidget {
         imp.accepted.borrow_mut().clear();
         imp.clipboard_state.borrow_mut().take();
         *imp.editor.borrow_mut() = editor;
+        self.update_work_hint();
         self.rebuild_layout();
+    }
+
+    pub(super) fn editing_note(&self, note: &serde_json::Value) -> bool {
+        !self.imp().read_only.get()
+            && self
+                .imp()
+                .clipboard_state
+                .borrow()
+                .as_ref()
+                .is_some_and(|(_, id, space)| note["id"] == *id && note["space"] == *space)
     }
 
     pub(super) fn set_context(
@@ -572,6 +592,46 @@ impl EditorWidget {
         *self.imp().pick_link.borrow_mut() = Some(Box::new(f));
     }
 
+    pub(super) fn set_work_hint(&self, button: &gtk::Button) {
+        assert!(self.imp().hint_button.set(button.clone()).is_ok());
+        self.connect_has_focus_notify(Self::update_work_hint);
+    }
+
+    pub(super) fn update_work_hint(&self) {
+        if let Some(button) = self.imp().hint_button.get() {
+            button.set_visible(self.has_css_class("cp-work-editor") && self.offers_work_body());
+        }
+    }
+
+    pub(crate) fn offers_work_body(&self) -> bool {
+        self.imp().editor.borrow().as_ref().is_some_and(|editor| {
+            let text = editor.text();
+            let (title, body) = text.split_once('\n').unwrap_or((text, ""));
+            !title.trim().is_empty()
+                && body.trim().is_empty()
+                && (!self.is_focus() || editor.selection().head <= title.len())
+        })
+    }
+
+    /// Opens the first body line of a work item whose notes are empty.
+    pub(crate) fn start_work_body(&self) {
+        self.grab_focus();
+        self.edit(|editor| {
+            let text = editor.text();
+            let (title, body) = text.split_once('\n').unwrap_or((text, ""));
+            if !body.trim().is_empty() {
+                return;
+            }
+            let end = text.len();
+            if &text[title.len()..] == "\n" {
+                editor.move_to(end, false);
+            } else {
+                editor.select(title.len(), end);
+                editor.insert("\n");
+            }
+        });
+    }
+
     pub(super) fn end(&self) {
         self.edit(|e| e.move_to(e.text().len(), false));
     }
@@ -582,6 +642,7 @@ impl EditorWidget {
 
     /// A memo can become a task or project without changing its Markdown.
     pub(super) fn restyle_title(&self) {
+        self.update_work_hint();
         self.relayout();
     }
 
@@ -937,7 +998,9 @@ impl EditorWidget {
         let click = gtk::GestureClick::builder().button(0).build();
         let w = self.downgrade();
         click.connect_pressed(move |gesture, count, x, y| {
-            if let Some(w) = w.upgrade() {
+            if let Some(w) = w.upgrade()
+                && !w.imp().work.contains_point(&w, x, y)
+            {
                 w.pressed(gesture, count, x, y);
             }
         });
@@ -988,12 +1051,17 @@ impl EditorWidget {
             let (Some(w), Some((x, y))) = (w.upgrade(), drag.start_point()) else {
                 return;
             };
-            w.dragged(x + dx, y + dy);
+            if !w.imp().work.contains_point(&w, x, y) {
+                w.dragged(x + dx, y + dy);
+            }
         });
         self.add_controller(drag);
     }
 
     fn cursor_at(&self, x: f64, y: f64) -> &'static str {
+        if let Some(cursor) = self.imp().work.cursor_at(self, x, y) {
+            return cursor;
+        }
         if self.imp().open_link.borrow().is_some() && self.link_at(x, y).is_some() {
             "pointer"
         } else if self.box_at(x, y).is_some() {
@@ -1020,8 +1088,13 @@ impl EditorWidget {
         });
         let w = self.downgrade();
         keys.connect_key_pressed(move |_, key, _, state| {
-            w.upgrade()
-                .map_or(glib::Propagation::Proceed, |w| w.key(key, state))
+            w.upgrade().map_or(glib::Propagation::Proceed, |w| {
+                if w.imp().work.has_focus() {
+                    glib::Propagation::Proceed
+                } else {
+                    w.key(key, state)
+                }
+            })
         });
         self.add_controller(keys);
 
@@ -1060,7 +1133,15 @@ impl EditorWidget {
         let imp = self.imp();
         let note = self.has_css_class("cp-note-editor");
         let top = if note { 12.0 } else { MARGIN_TOP };
-        if changed.is_some() || imp.laid_width.get() != width || imp.lines.borrow().is_empty() {
+        let resized = imp.work.measure(width);
+        let hint = imp.work.has_fields() && self.offers_work_body();
+        let visibility_changed = imp.body_hint.replace(hint) != hint;
+        if resized
+            || visibility_changed
+            || changed.is_some()
+            || imp.laid_width.get() != width
+            || imp.lines.borrow().is_empty()
+        {
             tables::begin(self);
             self.prune_drawings();
             imp.laid_width.set(width);
@@ -1086,14 +1167,30 @@ impl EditorWidget {
                 text,
                 wrap: (f64::from(width) - 2.0 * MARGIN_SIDES).max(1.0),
             };
-            let reuse = changed.filter(|edit| edit.compatible(imp.shown.take(), &shown));
+            let reuse = changed
+                .filter(|_| !resized && !visibility_changed)
+                .filter(|edit| edit.compatible(imp.shown.take(), &shown));
             // The old and new paragraphs stay in source order even when revealing
             // a drawing splits a block. Preserve each reused paragraph's top gap.
             let mut old = imp.lines.take().into_iter().peekable();
+            // Reused body lines already include the controls below the old title.
+            // Compare the same paragraph origins in both layouts, even when the
+            // title itself changes height or wraps onto another row.
+            let previous_bottom = |line: &Line| {
+                let bottom = line.y + line.height;
+                if line.start == 0 {
+                    bottom + imp.work.body_offset()
+                } else {
+                    bottom
+                }
+            };
             let mut old_y = top;
             let mut lines = Vec::new();
             let mut y = top;
             for paragraph in shown.paragraphs(text) {
+                if hint && !lines.is_empty() {
+                    break;
+                }
                 if let Some(edit) = &reuse {
                     let range = &paragraph.range;
                     while old
@@ -1101,7 +1198,7 @@ impl EditorWidget {
                         .is_some_and(|line| edit.offset(line.start) < range.start)
                     {
                         let line = old.next().unwrap();
-                        old_y = line.y + line.height;
+                        old_y = previous_bottom(&line);
                     }
                     if old
                         .peek()
@@ -1109,7 +1206,7 @@ impl EditorWidget {
                     {
                         let mut line = old.next().unwrap();
                         let shift = y - old_y;
-                        old_y = line.y + line.height;
+                        old_y = previous_bottom(&line);
                         if !line
                             .blocks
                             .iter()
@@ -1125,6 +1222,9 @@ impl EditorWidget {
                                 line.shift_source(edit.delta);
                             }
                             y = line.y + line.height;
+                            if lines.is_empty() {
+                                y = imp.work.after_title(y);
+                            }
                             lines.push(line);
                             continue;
                         }
@@ -1162,6 +1262,9 @@ impl EditorWidget {
                     }
                 }
                 y = line.y + line.height;
+                if lines.is_empty() {
+                    y = imp.work.after_title(y);
+                }
                 lines.push(line);
             }
             imp.shown.replace(shown);
@@ -1171,6 +1274,7 @@ impl EditorWidget {
         }
         let lines = imp.lines.borrow();
         let bottom = lines.last().map_or(top, |line| line.y + line.height);
+        let bottom = bottom.max(imp.work.bottom());
         let margin = if note { 4.0 } else { MARGIN_BOTTOM };
         #[allow(clippy::cast_possible_truncation)]
         let height = (bottom + margin + self.end_space()).ceil() as i32;
@@ -1234,7 +1338,11 @@ impl EditorWidget {
         let imp = self.imp();
         let drawer_title = start == 0 && self.has_css_class("cp-task-drawer-editor");
         let work_title = start == 0 && self.has_css_class("cp-work-editor");
-        let (leading, trailing) = (0.0, 0.0);
+        let (leading, trailing) = if start == 0 {
+            imp.work.title_insets()
+        } else {
+            (0.0, 0.0)
+        };
         let wrap = wrap - leading - trailing;
         let dark = adw::StyleManager::default().is_dark();
         let (pieces, shown_text) = pieces(text, start, end, shown);
@@ -1350,7 +1458,12 @@ impl EditorWidget {
         } else {
             0.0
         };
-        let height = pixels(layout.size().1) + gap;
+        let mut height = pixels(layout.size().1) + gap;
+        if start == 0 {
+            height += imp
+                .work
+                .align_title(&mut y, pixels(layout.cursor_pos(0).0.height()));
+        }
         let left = MARGIN_SIDES + leading + pad + inset;
         Line {
             blocks: Vec::new(),
@@ -1370,7 +1483,12 @@ impl EditorWidget {
     }
 
     fn selection_moved(&self) {
+        self.update_work_hint();
         let imp = self.imp();
+        if imp.work.has_fields() && imp.body_hint.get() != self.offers_work_body() {
+            self.relayout();
+            return;
+        }
         let changed = imp.editor.borrow().as_ref().and_then(|editor| {
             let after = imp
                 .held
@@ -1427,6 +1545,9 @@ impl EditorWidget {
     /// A conversation contains several editors in one scroll area. Only its direct content may
     /// change the adjustment's extent or add trailing scroll space.
     fn own_scroller(&self) -> Option<gtk::ScrolledWindow> {
+        if self.has_css_class("cp-task-drawer-editor") {
+            return None;
+        }
         let (scrolled, content) = self.scroll_parent()?;
         (self.has_css_class("cp-note-editor") || content == self.clone().upcast::<gtk::Widget>())
             .then_some(scrolled)
@@ -1534,8 +1655,15 @@ impl EditorWidget {
         let visible = if let Some((viewport, _)) = imp.viewport.borrow().as_ref()
             && viewport.page_size() > 0.0
         {
-            let top = viewport.value() - HEADING_SPACE;
-            let bottom = viewport.value() + viewport.page_size() + HEADING_SPACE;
+            // An inline task has its own origin inside the project's scrolling document.
+            let top = self
+                .scroll_parent()
+                .and_then(|(_, content)| self.compute_point(&content, &graphene::Point::zero()))
+                .map_or(viewport.value(), |origin| {
+                    viewport.value() - f64::from(origin.y())
+                });
+            let bottom = top + viewport.page_size() + HEADING_SPACE;
+            let top = top - HEADING_SPACE;
             let first = lines.partition_point(|line| line.y + line.height < top);
             let end = lines.partition_point(|line| line.y <= bottom);
             &lines[first..end]
@@ -1629,6 +1757,7 @@ impl EditorWidget {
             snapshot.restore();
             tables::snapshot(self, snapshot, line);
         }
+        imp.work.snapshot(self, snapshot);
         if self.has_focus()
             && let Some((x, y, height)) = caret_rect(&lines, editor.selection().head)
         {
@@ -1971,6 +2100,7 @@ impl EditorWidget {
         *self.imp().editor.borrow_mut() = Some(editor);
         // What hides depends on the selection, so a move can change the layout too.
         if changed {
+            self.update_work_hint();
             self.refresh_spelling();
             self.rebuild_for(reflow);
             let after = self.head().map(|head| {
@@ -2398,6 +2528,15 @@ impl EditorWidget {
             return;
         }
         if gesture.current_button() == gdk::BUTTON_SECONDARY && self.spelling_menu(x, y) {
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            return;
+        }
+        if gesture.current_button() == gdk::BUTTON_PRIMARY
+            && self.imp().work.has_fields()
+            && y >= self.imp().work.bottom()
+            && self.offers_work_body()
+        {
+            self.start_work_body();
             gesture.set_state(gtk::EventSequenceState::Claimed);
             return;
         }
@@ -5135,6 +5274,35 @@ mod tests {
         gtk::test_synced(verify_interactions);
     }
 
+    fn typing_under_work_controls_keeps_the_body_in_place() {
+        let editor = widget("What?\nthese are\n- notes\n- what is even going on\n- |").unwrap();
+        editor.add_css_class("cp-note-editor");
+        editor.add_css_class("cp-work-editor");
+        let fields = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        fields.append(&gtk::Button::with_label("Active"));
+        editor.set_work_controls(&fields, None, None);
+        editor.lay_out(600);
+        let rows = || {
+            editor
+                .imp()
+                .lines
+                .borrow()
+                .iter()
+                .map(|line| line.y)
+                .collect::<Vec<_>>()
+        };
+        let initial = rows();
+        let body = editor.imp().lines.borrow()[1].layout.clone();
+        assert_eq!(initial.len(), 5);
+        assert!(editor.imp().work.has_fields());
+        assert!(initial[1] > editor.imp().work.bottom());
+        for ch in "this is".chars() {
+            editor.type_text(&ch.to_string());
+            assert_eq!(rows(), initial, "after typing {ch:?}");
+            assert_eq!(editor.imp().lines.borrow()[1].layout, body);
+        }
+    }
+
     fn caret_motion_reuses_shaping_and_reveals_only_the_affected_paragraph() {
         let Some(w) = widget("pl|ain **bold** end\n- next **item**\n\nlast") else {
             return;
@@ -5394,6 +5562,7 @@ mod tests {
         shared_zibaldone_examples();
         init_gtk();
         super::super::layout::install_style();
+        typing_under_work_controls_keeps_the_body_in_place();
         caret_motion_reuses_shaping_and_reveals_only_the_affected_paragraph();
         edits_rebase_reused_rows_and_reparse_distant_markup();
         returning_focus_keeps_the_scrolled_caret_in_view();

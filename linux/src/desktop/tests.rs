@@ -280,6 +280,7 @@ fn capture_flow() {
     let menu = editor.link_popup().unwrap();
     let entry = find(&menu, &|_: &gtk::SearchEntry| true).unwrap();
     let list = find(&menu, &|_: &gtk::ListBox| true).unwrap();
+    picker_badges_and_archive_order(&ui, &entry, &list);
     entry.set_text("New linked title 17034");
     wait_until(|| list.selected_row().is_some_and(|row| row.index() == 1));
     assert!(list.row_at_index(0).is_some());
@@ -674,11 +675,8 @@ fn follow_through(ui: &Rc<Workspace>, work: &Value, original: &Value) {
     ui.select(0);
     assert_eq!(ui.current.borrow()["section"], "No next action");
 
-    run("win.add-task");
-    let dialog = ui.window.visible_dialog().unwrap();
-    let entry = find_entry(&dialog).expect("task title");
-    entry.set_text("Buy seeds");
-    submit();
+    work::tests::project_fields_notes_and_tasks_share_the_editor_scroll_area(ui, id);
+    work::tests::inline_additions_keep_focus_drafts_and_project_context(ui, id);
     let children = || call(&ui.core, json!({"op":"list","project":id})).unwrap();
     let child = children()["notes"][0].clone();
     assert_eq!(child["title"], "Buy seeds");
@@ -812,6 +810,7 @@ fn follow_through(ui: &Rc<Workspace>, work: &Value, original: &Value) {
     assert_eq!(ui.current.borrow()["links"][0], *id);
 }
 
+#[track_caller]
 pub(super) fn wait_until(mut ready: impl FnMut() -> bool) {
     let until = Instant::now() + Duration::from_secs(4);
     while !ready() {
@@ -881,7 +880,7 @@ fn find_entry(widget: &impl IsA<gtk::Widget>) -> Option<adw::EntryRow> {
     find(widget, &|_: &adw::EntryRow| true)
 }
 
-fn find<T: IsA<gtk::Widget>>(
+pub(super) fn find<T: IsA<gtk::Widget>>(
     widget: &impl IsA<gtk::Widget>,
     matches: &impl Fn(&T) -> bool,
 ) -> Option<T> {
@@ -1044,4 +1043,48 @@ fn weekly_routine(ui: &Rc<Workspace>) {
         call(&ui.core, json!({"op":"get","id":memo["id"]})).unwrap()["body"],
         "Revised poem"
     );
+}
+
+// Zibaldone's picker exercises recurrence, archived styling and default
+// selection through the live search entry, not by filling a mock list.
+fn picker_badges_and_archive_order(ui: &Workspace, entry: &gtk::SearchEntry, list: &gtk::ListBox) {
+    let request = |fields| call(&ui.core, fields).unwrap();
+    let day = Local::now().date_naive().to_string();
+    let series = request(
+        json!({"op":"series","body":"Monthly followup 43219","unit":"month","start-on":day,"today":day}),
+    );
+    entry.set_text("Monthly followup 43219");
+    wait_until(|| {
+        (1..=2).filter_map(|i| list.row_at_index(i)).any(|row| {
+            find(&row, &|badge: &gtk::Label| {
+                badge.has_css_class("cp-type-pill") && badge.text() == "task"
+            })
+            .is_some()
+                && find(&row, &|image: &gtk::Image| {
+                    image.tooltip_text().as_deref() == Some("Recurring task")
+                })
+                .is_some()
+        })
+    });
+    let label = "Picker comparison 75348";
+    let create = || request(json!({"op":"create","kind":"memo","body":label}));
+    let active = create();
+    let archived = create();
+    request(json!({"op":"update","id":archived["id"],"archived":true}));
+    entry.set_text(label);
+    wait_until(|| list.row_at_index(2).is_some());
+    let first = list.row_at_index(1).unwrap();
+    let last = list.row_at_index(2).unwrap();
+    assert_eq!(list.selected_row(), Some(first.clone()));
+    let style = |row: &gtk::ListBoxRow, class: &str| {
+        let widget = find(row, &|l: &gtk::Label| l.has_css_class(class)).unwrap();
+        widget.pango_context().font_description().unwrap().style()
+    };
+    wait_until(|| last.is_mapped());
+    assert_eq!(style(&first, "title"), gtk::pango::Style::Normal);
+    assert_eq!(style(&last, "title"), gtk::pango::Style::Italic);
+    assert_eq!(style(&last, "subtitle"), gtk::pango::Style::Normal);
+    for item in [active, archived, series] {
+        request(json!({"op":"update","id":item["id"],"trashed":true}));
+    }
 }

@@ -309,63 +309,46 @@ pub(super) fn create(ui: &Rc<Workspace>) {
     if layout::workspace(ui.layout.view()) == 2 {
         journal::configure(ui, None);
     } else {
-        new_note(ui, None);
+        new_note(ui);
     }
 }
 
 pub(super) fn add_task(ui: &Rc<Workspace>) {
-    let parent = ui.current.borrow().clone();
-    if parent["kind"] == "project" && parent["trashed"] != true && parent["archived"] != true {
-        new_note(ui, Some(parent));
+    let project = ui.current.borrow();
+    if project["kind"] == "project" && project["trashed"] != true && project["archived"] != true {
+        ui.work.reveal_entry();
     }
 }
 
-fn new_note(ui: &Rc<Workspace>, project: Option<Value>) {
+fn new_note(ui: &Rc<Workspace>) {
     if !ui.save() {
         return;
     }
     let body = gtk::Box::new(Vertical, 12);
     let fields = group(&body);
     let work = layout::workspace(ui.layout.view()) == 1;
-    let kind =
-        (project.is_none() && work).then(|| choices(&fields, "Kind", &["Task", "Project"], 0));
+    let kind = work.then(|| choices(&fields, "Kind", &["Task", "Project"], 0));
     let status = ui.status.borrow();
-    let context = match &project {
-        Some(note) => format!("In {}", details::title(note)),
-        None => format!("In {}", space_name(&status, &status["default"])),
-    };
+    let context = format!("In {}", space_name(&status, &status["default"]));
     fields.set_description(Some(&glib::markup_escape_text(&context)));
     let entry = adw::EntryRow::builder()
         .title("Title")
         .activates_default(true)
         .build();
     fields.add(&entry);
-    let title = if project.is_some() {
-        "Add task"
-    } else if work {
-        "New work"
-    } else {
-        "New memo"
-    };
+    let title = if work { "New work" } else { "New memo" };
     let focus = entry.clone();
     present(ui, title, "Create", &body, move |ui| {
-        let default_kind = if project.is_some() || work {
-            "task"
-        } else {
-            "memo"
-        };
+        let default_kind = if work { "task" } else { "memo" };
         let kind = kind
             .as_ref()
             .map_or(default_kind, |k| ["task", "project"][k.selected() as usize]);
         let text = entry.text();
-        let mut request = json!({"op":"create","kind":kind,"body":text.trim()});
-        if let Some(parent) = &project {
-            request["project"] = parent["id"].clone();
-        }
-        let note = call(&ui.core, request)?;
-        if project.is_some() {
-            ui.reload(None);
-        } else if let Some(id) = note["id"].as_str() {
+        let note = call(
+            &ui.core,
+            json!({"op":"create","kind":kind,"body":text.trim()}),
+        )?;
+        if let Some(id) = note["id"].as_str() {
             ui.visit(id);
             ui.layout.editor.end();
         }
@@ -428,22 +411,33 @@ pub(super) fn move_note(ui: &Rc<Workspace>) {
 }
 
 pub(super) fn link(ui: &Rc<Workspace>) {
-    pick_link(ui, ui.layout.editor.link_bounds());
+    if ui.work.editor.is_focus() {
+        let note = ui.work.task.borrow().clone();
+        editor_picker(ui, &ui.work.editor, &note, ui.work.editor.link_bounds());
+    } else {
+        pick_link(ui, ui.layout.editor.link_bounds());
+    }
 }
 
 pub(super) fn pick_link(ui: &Rc<Workspace>, range: std::ops::Range<usize>) {
-    if ui.current.borrow().is_null() || ui.current.borrow()["trashed"] == true || !ui.save() {
-        return;
-    }
+    let note = ui.current.borrow().clone();
     if ui.layout.file_notes_toggle.is_visible() {
         ui.layout.file_notes_toggle.set_active(true);
     }
-    let editor = &ui.layout.editor;
+    editor_picker(ui, &ui.layout.editor, &note, range);
+}
+
+pub(super) fn editor_picker(
+    ui: &Rc<Workspace>,
+    editor: &editor_widget::EditorWidget,
+    note: &Value,
+    range: std::ops::Range<usize>,
+) {
+    if note.is_null() || note["trashed"] == true || !ui.save() {
+        return;
+    }
     let session = editor.session();
-    let source = {
-        let note = ui.current.borrow();
-        json!({"id":note["id"],"space":note["space"]})
-    };
+    let source = json!({"id":note["id"],"space":note["space"]});
     let text = editor.source();
     let Some(expected) = text.get(range.clone()).map(str::to_owned) else {
         return;
@@ -491,6 +485,8 @@ pub(super) fn pick_link(ui: &Rc<Workspace>, range: std::ops::Range<usize>) {
         #[weak]
         ui,
         #[weak]
+        editor,
+        #[weak]
         results,
         #[strong]
         choices,
@@ -516,6 +512,8 @@ pub(super) fn pick_link(ui: &Rc<Workspace>, range: std::ops::Range<usize>) {
                 ui,
                 #[weak]
                 results,
+                #[weak]
+                editor,
                 #[strong]
                 choices,
                 #[strong]
@@ -527,11 +525,11 @@ pub(super) fn pick_link(ui: &Rc<Workspace>, range: std::ops::Range<usize>) {
                 #[strong]
                 source,
                 async move {
-                    let request = json!({"op":"list","view":"all","query":query});
+                    let request = json!({"op":"list","link-picker":true,"query":query});
                     let reply = gtk::gio::spawn_blocking(move || call(&core, request)).await;
                     if generation.get() != mine
                         || !results.is_visible()
-                        || ui.layout.editor.session() != session
+                        || editor.session() != session
                     {
                         return;
                     }
@@ -616,12 +614,12 @@ pub(super) fn pick_link(ui: &Rc<Workspace>, range: std::ops::Range<usize>) {
         #[weak]
         ui,
         #[weak]
+        editor,
+        #[weak]
         popup,
         move |_, row| {
-            let editor = &ui.layout.editor;
             if editor.session() != session
-                || ui.current.borrow()["space"] != source["space"]
-                || ui.current.borrow()["trashed"] == true
+                || !editor.editing_note(&source)
                 || editor.source().get(range.clone()) != Some(expected.as_str())
             {
                 popup.popdown();
@@ -678,7 +676,7 @@ fn populate_links(
     query: &str,
     reply: &Value,
 ) {
-    let row = |title: &str, space: &Value, archived: bool| {
+    let row = |title: &str, space: &Value, note: Option<&Value>| {
         let item = adw::ActionRow::builder()
             .title(title)
             .subtitle(space_name(&ui.status.borrow(), space))
@@ -686,27 +684,38 @@ fn populate_links(
             .title_lines(1)
             .subtitle_lines(1)
             .build();
-        if archived {
-            item.add_suffix(&gtk::Label::new(Some("Archived")));
+        if let Some(note) = note {
+            if note["archived"] == true {
+                item.add_css_class("cp-archived");
+            }
+            let kind = note["kind"].as_str().unwrap_or("memo");
+            let badge = gtk::Label::new(Some(kind));
+            badge.add_css_class("cp-type-pill");
+            badge.set_valign(gtk::Align::Center);
+            item.add_suffix(&badge);
+            if note["series"].is_string() || kind == "series" {
+                let repeat = gtk::Image::from_icon_name("media-playlist-repeat-symbolic");
+                repeat.set_tooltip_text(Some("Recurring task"));
+                repeat.update_property(&[gtk::accessible::Property::Label("Recurring task")]);
+                item.add_suffix(&repeat);
+            }
         }
         item.set_activatable(true);
         results.append(&item);
     };
     if !query.is_empty() {
-        row(&format!("Create note “{query}”"), &source["space"], false);
+        row(&format!("Create note “{query}”"), &source["space"], None);
         choices.push(LinkChoice::Create(query.to_owned()));
     }
     let first_note = i32::from(!choices.is_empty());
-    let mut hits: Vec<_> = reply["notes"]
+    let hits = reply["notes"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|n| n["id"] != source["id"] && n["trashed"] != true)
-        .collect();
-    hits.sort_by_key(|n| n["archived"] == true);
-    for n in hits.into_iter().take(20) {
+        .filter(|n| n["id"] != source["id"] && n["trashed"] != true);
+    for n in hits.take(20) {
         let Some(id) = n["id"].as_str() else { continue };
-        row(details::title(n), &n["space"], n["archived"] == true);
+        row(details::title(n), &n["space"], Some(n));
         choices.push(LinkChoice::Existing(id.to_owned()));
     }
     results.select_row(
@@ -827,6 +836,9 @@ pub(super) fn details(ui: &Rc<Workspace>) {
     if !ui.save() {
         return;
     }
+    if ui.work.editing_task() {
+        return work_details(ui, ui.work.task.borrow().clone());
+    }
     let note = ui.current.borrow().clone();
     if note["trashed"] != true {
         match note["kind"].as_str() {
@@ -836,6 +848,10 @@ pub(super) fn details(ui: &Rc<Workspace>) {
             _ => {}
         }
     }
+    work_details(ui, note);
+}
+
+pub(super) fn work_details(ui: &Rc<Workspace>, note: Value) {
     if !matches!(note["kind"].as_str(), Some("task" | "project")) || note["trashed"] == true {
         return;
     }
@@ -990,7 +1006,8 @@ pub(super) fn details(ui: &Rc<Workspace>) {
             .unwrap()
             .retain(|k, value| k == "op" || k == "id" || note[k] != *value);
         call(&ui.core, fields)?;
-        ui.reload(None);
+        let active = ui.current.borrow()["id"].clone();
+        ui.reload(active.as_str());
         Ok(())
     });
 }
