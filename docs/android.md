@@ -41,14 +41,14 @@ Production uses `systems.thoughtfull.commonplace.next` and can run alongside Com
 - Open **Commonplace Dev** and tap **Capture**. You can also share plain text from another app, long-press the launcher icon for **Quick capture**, or add its tile from the Quick Settings editor.
 - **Save memo** writes to the device's default space even if you were browsing another space. This works offline. The first line supplies the title.
 - Tap **Inbox** in the bottom tab bar for a full-screen pass through the queue, one note at a time. Edit the Markdown and choose Memo, Task or Project. Set the work fields before tapping **Process**, **Skip**, **Archive**, or **Trash** to advance. **Exit** saves changes to the current item, leaves it queued, and returns to your workspace.
-- **Memos → New memo** and **Tasks → New work** create notes outside Inbox in the capture default. In a project, **Add task** creates the task in the project’s space.
-- Memos autosave Markdown. The editor hides Markdown punctuation until the caret touches it. Tap checklist boxes to toggle them. The keyboard row includes indentation, item movement, formatting, undo and redo. Choose **Preview** for tables, math, and Mermaid. Enter continues Markdown lists, including inside a list table. If a peer changed the note while you were typing, **Save a copy in Inbox** preserves the draft. **More → Trash** opens trashed notes.
+- **Memos → New memo** and **Tasks → New work** create notes outside Inbox in the capture default. In a project, tap **Add a task**, type a title and press Next or Enter. The field stays ready for another task in the same project.
+- The live editor autosaves Markdown. Edit the title on the first line. The editor hides Markdown punctuation until the caret touches it. Tap checklist boxes to toggle them. The keyboard row includes indentation, item movement, formatting, undo and redo. Tables, math, and Mermaid diagrams appear inline. Enter continues Markdown lists, including inside a list table. If a peer changed the note while you were typing, **Save a copy in Inbox** preserves the draft. **More → Trash** opens trashed notes.
 
 ## Web articles, YouTube videos and PDFs
 
-Pair the space where the [Firefox clipper](../firefox/README.md) saves articles. Open **Memos**, then tap an article to read it with inline images. Switch to **Markdown** to edit. Tap an image to open its note, then use **Actions → Make standalone image** to list it separately. With **On demand**, opening Preview requests missing pictures from a connected peer and caches them for offline reading. Use **Full copy** to sync all the pictures ahead of time.
+Pair the space where the [Firefox clipper](../firefox/README.md) saves articles. Open **Memos**, then tap an article to read it with inline images. Tap the text to edit it. Tap an image to open its note, then use **Actions → Make standalone image** to list it separately. With **On demand**, opening the note requests missing pictures from a connected peer and caches them for offline reading. Use **Full copy** to sync all the pictures ahead of time.
 
-YouTube clips appear as articles. Search for words from the transcript and open the note in **Preview**. Tap a timestamp to open the video at the matching point in YouTube or your browser. The transcript itself is available offline after sync.
+YouTube clips appear as articles. Search for words from the transcript and open the note. Tap a timestamp to open the video at the matching point in YouTube or your browser. The transcript itself is available offline after sync.
 
 Web PDFs appear as file notes in **Memos**. Tap one to read and highlight it. The note pane links back to the source in Firefox or your default browser. With **On demand**, open the PDF while a paired device with the file is reachable to keep an offline copy.
 
@@ -74,8 +74,8 @@ The space shows the number of distinct files available offline. A confirmed back
 
 ## Work from a project
 
-1. Open a task and use **Edit details** to select a project in its space. A task with no project stands alone. Open a project to check off tasks, add another step, or use **Move** next to a task to reorder it.
-2. Set a schedule, deadline or list in **Edit details**. The phone’s local calendar determines today. The project and each task keep independent dates and lists.
+1. Tap a task title in the project to edit it in place. Tap it again to close. Double-tap to rename it. The task’s **⋮** menu also lets you rename, reorder or open it separately. **Show completed** brings back checked tasks.
+2. Use the controls under the title to complete work, set a schedule, deadline or list, or change a task’s project. Dates in parentheses come from the project. Tap **Add task notes…** or **Add project notes…** to start writing under the controls. Open **⋮ → Details** or press Ctrl+D for more options. On an external keyboard, Escape closes the inline task.
 3. Under **Waiting for**, choose **Something** for a reason such as “Delivery”, or **A task** for one prerequisite. Choose **None** to clear a wait. Completing the prerequisite lifts the block automatically.
 4. **Tasks → Do** shows available projects and standalone tasks. A project task gets an individual row when its own schedule or deadline brings it into view. Check the box next to a row to complete it.
 5. **Plan** shows the notes set aside with **Actions → Add to Plan** and active projects without a next action. Completing a project’s last task leaves the project open. Complete the project separately or give it another task.
@@ -83,9 +83,9 @@ The space shows the number of distinct files available offline. A confirmed back
 
 ## Link and move notes
 
-Type `[[` or tap **Insert link** to search for a note or create one. Select text first to give the link a label. An unlabeled link shows its target’s current title. Tap a link to follow it and use Android Back to return. Long-press to edit the source. **Copy link** puts the stable note URI on the clipboard.
+Type `[[` or tap **Link** in the keyboard row to search beside the caret. Select text first to give the link a label. Enter chooses the first match or creates a note in the same space if there are no matches. Use the arrows to select another result or the create row. Escape cancels and returns to the editor. An unlabeled link shows its target’s current title. Tap a link to follow it and use Android Back to return. Long-press to edit the source. **Actions → Copy note link** puts the stable note URI on the clipboard.
 
-**Actions** lets you convert a memo to a task or project, promote a task to a project, or return a note to Inbox. Conversions preserve the ID, body and referring links. **Move to space** preserves those links too. Moving a project takes all its tasks along. To move a task separately, first clear its project under **Edit details**. A device missing the destination space will show the link as unavailable.
+**Actions** lets you convert a memo to a task or project, promote a task to a project, or return a note to Inbox. Conversions preserve the ID, body and referring links. **Move to space** preserves those links too. Moving a project takes all its tasks along. To move a task separately, first clear its project in the **Project** menu. A device missing the destination space will show the link as unavailable.
 
 **Make a copy** gives the new note a separate ID. Copying a project starts its copied tasks incomplete. Archived notes stay searchable in **All**. To restore a trashed note, select **More → Trash**. Archiving and trashing a project also affect its tasks.
 
@@ -95,7 +95,7 @@ Choose **Tasks → New work → Recurring task** or use **Add task** in a projec
 
 The first task exists immediately. Leave both offsets blank for an undated task. To wait until the cycle date, set **Scheduled** to `0`. Negative numbers bring dates forward. A payment scheduled two days before the deadline uses `-2` for **Scheduled** and `0` for **Due**.
 
-Tap the checkbox to complete or skip an occurrence with an optional comment. Use **Edit details** on one occurrence to reschedule it. Follow its **Series** link to see previous tasks, edit the recurrence or change the template for future tasks. The series and its occurrences move together.
+Tap the checkbox to complete or skip an occurrence with an optional comment. Use **⋮ → Details** on one occurrence to reschedule it. Follow its **Series** link to see previous tasks, edit the recurrence or change the template for future tasks. The series and its occurrences move together.
 
 ## Journals
 
@@ -132,7 +132,7 @@ COMMONPLACE_TEST_CLI="$PWD/target/debug/commonplace" \
   devenv --profile android shell -- android/build.sh testDebugUnitTest --rerun
 ```
 
-These optional tests use temporary libraries and require permission to bind local network sockets. For the native Android loader and persistence test, select an isolated emulator before running `devenv --profile android shell -- android/build.sh connectedDebugAndroidTest`.
+These optional tests use temporary libraries and require permission to bind local network sockets. For the native Android loader, persistence and editor interaction tests, select an isolated emulator before running `devenv --profile android shell -- android/build.sh connectedDebugAndroidTest`.
 
 ### If pairing times out
 

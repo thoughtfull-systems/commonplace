@@ -3,11 +3,19 @@ package systems.thoughtfull.commonplace
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.roundToIntRect
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -212,7 +220,16 @@ internal fun TransformedText.verticalTarget(
     fun shown(at: Int) = offsetMapping.originalToTransformed(at)
     fun line(at: Int) = layout.getLineForOffset(shown(at))
     val x = preferred ?: layout.getCursorRect(shown(head)).left.toDouble()
-    val row = line(head) + if (down) count else -count
+    var row = line(head) + if (down) count else -count
+    // Skip the non-editable ribbon in both directions.
+    if (row in 0 until layout.lineCount) {
+        val start = layout.getLineStart(row)
+        val actual = line(offsetMapping.transformedToOriginal(start))
+        if (actual > row) {
+            if (down) row = actual
+            else while (row >= 0 && line(offsetMapping.transformedToOriginal(layout.getLineStart(row))) == actual) row--
+        }
+    }
     if (row < 0) return 0 to x
     if (row >= layout.lineCount) return offsetMapping.transformedToOriginal(text.length) to x
     for (grid in grids) {
@@ -233,21 +250,100 @@ internal fun TransformedText.verticalTarget(
     return offsetMapping.transformedToOriginal(edge) to x
 }
 
+// The work controls occupy display space only. Always derive the gap from the
+// original projection. Reusing a previously padded paragraph would move every
+// list row down another ribbon height on each keystroke.
+internal fun TransformedText.withWorkGap(source: String, rows: Int): TransformedText {
+    val end = taskBodyStart(source)
+    if (rows <= 0 || end == source.length) return this
+    val at = offsetMapping.originalToTransformed(end + 1)
+    if (at == 0 || text[at - 1] != '\n') return this
+    val displayed = buildAnnotatedString {
+        append(text.subSequence(0, at))
+        append("\n".repeat(rows))
+        append(text.subSequence(at, text.length))
+    }
+    val mapping = offsetMapping
+    return TransformedText(displayed, object : OffsetMapping {
+        override fun originalToTransformed(offset: Int): Int {
+            val shown = mapping.originalToTransformed(offset)
+            return if (shown < at) shown else shown + rows
+        }
+
+        override fun transformedToOriginal(offset: Int): Int =
+            mapping.transformedToOriginal(offset - (offset - at).coerceIn(0, rows))
+    })
+}
+
+// Keyboard and touch commands use the same session, including in an inline
+// task. The tool strip stays within reach when the note is several screens tall.
+internal class MarkdownField(
+    val document: EditorDraft, val session: WritingSession, val spellingState: State<Spelling>, val locked: Boolean,
+) {
+    val spelling by spellingState
+    val focus = FocusRequester()
+    var focused by mutableStateOf(false)
+    var link by mutableStateOf<LinkRequest?>(null)
+
+    fun pick(token: String? = null) {
+        link = LinkRequest.from(document.value, token)
+    }
+
+    fun apply(result: WritingResult) {
+        document.value = result.field()
+        result.picker?.let(::pick)
+    }
+
+    fun key(action: WritingKey, extend: Boolean = false, at: Int = -1): Boolean {
+        if (locked && action !in navigationKeys) return false
+        val response = session.command(action, extend, at, "", "") ?: return false
+        apply(response)
+        return true
+    }
+}
+
+@Composable
+internal fun rememberMarkdownField(
+    document: EditorDraft, library: Library, generation: Long, note: Note,
+): MarkdownField {
+    val session = rememberWritingSession(document)
+    val spelling = rememberUpdatedState(rememberSpelling(library, note, document.value, generation, note.trashed))
+    return remember(session, note.trashed) { MarkdownField(document, session, spelling, note.trashed) }
+}
+
 @Composable
 internal fun LiveMarkdown(
-    session: WritingSession,
-    value: TextFieldValue,
-    titles: Map<String, Note>,
-    locked: Boolean,
+    field: MarkdownField,
     library: Library,
-    generation: Long,
+    status: Status,
     note: Note,
-    changed: (TextFieldValue) -> Unit,
-    pick: (String?) -> Unit,
+    pageScroll: LazyListState,
     follow: (String) -> Unit,
+    controls: (@Composable (Boolean, () -> Unit) -> Unit)? = null,
+    closeInline: (() -> Unit)? = null,
+    workDetails: (() -> Unit)? = null,
 ) {
-    var focused by remember { mutableStateOf(false) }
-    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val session = field.session
+    val value = field.document.value
+    val generation = status.generation
+    val locked = field.locked
+    val spelling = field.spelling
+    var focused by field::focused
+    DisposableEffect(field) {
+        onDispose { field.focused = false; field.link = null }
+    }
+    var titles by remember(session) { mutableStateOf(emptyMap<String, Note>()) }
+    LaunchedEffect(session, value.text, generation) {
+        if (!value.text.contains("[[") && !value.text.contains("commonplace:note/")) {
+            titles = emptyMap()
+        } else {
+            delay(120)
+            val ids = session.targets()
+            titles = library.resolve(ids).filterValues { !it.trashed }
+        }
+    }
+    var layout by remember(session) { mutableStateOf<TextLayoutResult?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
     val colors = MaterialTheme.colorScheme
     val titled = remember(session, titles) {
         session.titles(titles.mapValues { it.value.body.substringBefore('\n') },
@@ -258,30 +354,23 @@ internal fun LiveMarkdown(
     val measurer = rememberTextMeasurer()
     val pad = with(LocalDensity.current) { 6.dp.roundToPx() }
     val emPx = with(LocalDensity.current) { style.fontSize.toPx() }
-    val focus = remember { FocusRequester() }
+    val focus = field.focus
+    val reveal = remember { BringIntoViewRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     var resources by remember(session) { mutableIntStateOf(0) }
     val display = remember(titled, value.text, value.selection, titles, focused, locked, resources) {
         titled.show(value.selection.start, value.selection.end, focused && !locked)
     }
     val assets = rememberLiveAssets(session, library, display, titles, generation) { resources++ }
-    val scroll = rememberScrollState()
     val density = LocalDensity.current.density
-    val current by rememberUpdatedState(value)
     val open by rememberUpdatedState(follow)
-    val update by rememberUpdatedState(changed)
-    val picker by rememberUpdatedState(pick)
-    fun apply(result: WritingResult) {
-        update(result.field())
-        result.picker?.let(picker)
-    }
-    fun key(action: WritingKey, extend: Boolean = false, at: Int = -1): Boolean {
-        if (locked && action !in navigationKeys) return false
-        val response = session.command(action, extend, at, "", "") ?: return false
-        apply(response)
-        return true
-    }
+    fun update(next: TextFieldValue) { field.document.value = next }
+    fun apply(result: WritingResult) = field.apply(result)
+    fun key(action: WritingKey, extend: Boolean = false, at: Int = -1) = field.key(action, extend, at)
     fun next(input: TextFieldValue) {
+        // An IME can deliver several changes before Compose draws the next frame.
+        // Diff each against the last accepted edit, just like the native session.
+        val current = field.document.value
         if (input.text == current.text) {
             val selection = input.selection
             if (input.composition == null && current.composition == null &&
@@ -300,13 +389,13 @@ internal fun LiveMarkdown(
         val result = session.accept(current, input)
         if (input.text == result.source) {
             update(input)
-            result.picker?.let(picker)
+            result.picker?.let(field::pick)
         } else apply(result)
     }
     val clipboard = rememberEditorClipboard(session, value, library, note, locked, ::apply)
-    val spelling = rememberSpelling(library, note, value, generation, locked)
-    BoxWithConstraints(Modifier.fillMaxWidth().classicPanel().heightIn(min = 125.dp, max = 420.dp)
-        .verticalScroll(scroll).padding(12.dp)) {
+    val offer = controls != null && offerNotes(value, focused)
+    var controlsHeight by remember { mutableIntStateOf(0) }
+    BoxWithConstraints(Modifier.fillMaxWidth().classicPanel().padding(horizontal = 16.dp, vertical = 12.dp)) {
         val width = constraints.maxWidth
         val blank = remember(style, measurer) { measurer.measure(AnnotatedString(" "), style) }
         val lineHeight = blank.size.height.coerceAtLeast(1)
@@ -319,24 +408,40 @@ internal fun LiveMarkdown(
             }
         }
         val workTitle = note.kind == "task" || note.kind == "project"
-        val view = remember(display, grids, previews, value.text, colors, style, measurer, emPx, blank, lineHeight, workTitle) {
+        val rawView = remember(display, grids, previews, value.text, colors, style, measurer, emPx, blank, lineHeight, workTitle) {
             display.render(value.text, colors, grids.associate { it.source.start to it.lines },
                 previews, blank.size.width.coerceAtLeast(1).toFloat(), lineHeight, workTitle) { prefix ->
                 val row = measurer.measure(prefix, style = style, softWrap = false)
                 row.getHorizontalPosition(prefix.length, usePrimaryDirection = true) / emPx
             }
         }
+        val gap = if (controls == null) 0 else (controlsHeight + lineHeight - 1) / lineHeight
+        val view = remember(rawView, value.text, gap) { rawView.withWorkGap(value.text, gap) }
         val marked = remember(view, spelling.marks, colors.error) { view.underline(spelling.marks, colors.error) }
         val latest by rememberUpdatedState(marked)
         val currentGrids by rememberUpdatedState(grids)
         val latestPreviews by rememberUpdatedState(previews)
-        // The scroll container belongs to this field. Rebase against a source
-        // position, even when the text field has no focus and the note is being read.
+        // A late image or diagram must not move the line held at the top of
+        // the viewport. Only the item crossing that edge can move the page.
         val prior = remember(session, value.text) { arrayOfNulls<Pair<TextLayoutResult, TransformedText>>(1) }
+        val result = layout?.takeIf { it.layoutInput.text == marked.text }
+        val cursor = result?.getCursorRect(marked.offsetMapping.originalToTransformed(value.selection.end))
+        val separator = taskBodyStart(value.text)
+        val top = result?.let {
+            val titleEnd = marked.offsetMapping.originalToTransformed(separator)
+            it.getLineBottom(it.getLineForOffset(titleEnd)).roundToInt()
+        } ?: lineHeight
+        val height = if (controls != null) with(LocalDensity.current) { (top + controlsHeight).toDp() } else 96.dp
+        LaunchedEffect(focused, cursor, field.link) {
+            if (focused && cursor != null && field.link == null) {
+                reveal.bringIntoView(cursor.inflate(lineHeight * 0.65f))
+            }
+        }
         CompositionLocalProvider(androidx.compose.ui.platform.LocalTextToolbar provides clipboard) {
             BasicTextField(
                 value, ::next,
-                Modifier.fillMaxWidth().heightIn(min = 112.dp)
+                Modifier.fillMaxWidth().heightIn(min = height)
+                    .bringIntoViewRequester(reveal)
                     .focusRequester(focus)
                     .onFocusChanged { focused = it.isFocused }
                     .drawWithContent {
@@ -366,7 +471,7 @@ internal fun LiveMarkdown(
                                     !locked -> {
                                         val at = preview.source.cursor
                                         focus.requestFocus()
-                                        update(current.copy(selection = TextRange(at), composition = null))
+                                        update(field.document.value.copy(selection = TextRange(at), composition = null))
                                         keyboard?.show()
                                     }
                                 }
@@ -404,6 +509,10 @@ internal fun LiveMarkdown(
                     }
                     .onPreviewKeyEvent { e ->
                         if (e.type != KeyEventType.KeyDown || value.composition != null) return@onPreviewKeyEvent false
+                        if (e.key == Key.Escape && closeInline != null && field.link == null) {
+                            closeInline()
+                            return@onPreviewKeyEvent true
+                        }
                         val ctrl = e.isCtrlPressed || e.isMetaPressed
                         when {
                             ctrl && e.key == Key.C || ctrl && e.key == Key.Insert -> return@onPreviewKeyEvent clipboard.copy(false)
@@ -412,6 +521,14 @@ internal fun LiveMarkdown(
                         }
                         if (e.isAltPressed && (ctrl || e.isShiftPressed)) return@onPreviewKeyEvent false
                         val cmd = when {
+                            ctrl && e.key == Key.D && !locked && workDetails != null -> {
+                                workDetails()
+                                return@onPreviewKeyEvent true
+                            }
+                            ctrl && e.key == Key.K && !locked -> {
+                                field.pick()
+                                return@onPreviewKeyEvent true
+                            }
                             ctrl && e.key == Key.O -> {
                                 session.linkAt(value.selection.end)?.let(open) ?: return@onPreviewKeyEvent false
                                 return@onPreviewKeyEvent true
@@ -443,7 +560,7 @@ internal fun LiveMarkdown(
                                 val head = value.selection.end
                                 val down = e.key == Key.DirectionDown || e.key == Key.PageDown
                                 val page = e.key == Key.PageDown || e.key == Key.PageUp
-                                val count = if (page) (scroll.viewportSize / lineHeight - 1).coerceAtLeast(1) else 1
+                                val count = if (page) (pageScroll.layoutInfo.viewportSize.height / lineHeight - 1).coerceAtLeast(1) else 1
                                 val (to, goal) = marked.verticalTarget(result, head, session.verticalGoal(),
                                     down, count, grids, previews)
                                 apply(session.verticalMove(to, goal, e.isShiftPressed))
@@ -464,30 +581,69 @@ internal fun LiveMarkdown(
                 visualTransformation = remember(marked) { VisualTransformation { raw ->
                     if (raw.text == value.text) marked else TransformedText(raw, OffsetMapping.Identity)
                 } },
-                onTextLayout = { result ->
+                onTextLayout = { measured ->
                     val old = prior[0]
-                    if (old != null && old.first.layoutInput.text != marked.text &&
-                        result.layoutInput.text == marked.text && !scroll.isScrollInProgress &&
-                        (display.drawings.isNotEmpty() || previews.isNotEmpty())) {
-                        val start = old.first.getLineForVerticalPosition(scroll.value.toFloat())
-                        val offset = if (focused) value.selection.end else
-                            old.second.offsetMapping.transformedToOriginal(old.first.getLineStart(start))
-                        if (offset <= value.text.length) {
-                            val delta = previewScrollDelta(old.first, old.second, result, view, offset)
-                            if (delta != 0) scroll.dispatchRawDelta(delta.toFloat())
+                    if (measured.layoutInput.text == marked.text) {
+                        if (old != null && old.first.layoutInput.text != marked.text && !pageScroll.isScrollInProgress &&
+                            (display.drawings.isNotEmpty() || previews.isNotEmpty())) {
+                            val info = pageScroll.layoutInfo
+                            val item = info.visibleItemsInfo.firstOrNull {
+                                it.key == note.id || it.key == "editor/" + note.id
+                            }
+                            if (item != null && item.offset < info.viewportStartOffset) {
+                                val row = old.first.getLineForVerticalPosition((info.viewportStartOffset - item.offset).toFloat())
+                                val anchor = if (focused) value.selection.end else
+                                    old.second.offsetMapping.transformedToOriginal(old.first.getLineStart(row))
+                                val delta = previewScrollDelta(old.first, old.second, measured, view, anchor)
+                                if (delta != 0) pageScroll.dispatchRawDelta(delta.toFloat())
+                            }
                         }
+                        prior[0] = measured to marked
                     }
-                    prior[0] = result to marked
-                    layout = result
+                    layout = measured
                 },
                 cursorBrush = SolidColor(colors.primary),
             )
         }
-        if (value.text.isEmpty()) Text("Title and Markdown", color = colors.onSurfaceVariant)
+        if (value.text.isEmpty() && !focused) {
+            Text(if (note.work) "Title" else "Start writing…", color = colors.onSurfaceVariant)
+        }
+        if (controls != null) {
+            Box(Modifier.fillMaxWidth().offset { IntOffset(0, top) }.onSizeChanged { controlsHeight = it.height }) {
+                controls(offer) {
+                    update(session.startNotes(field.document.value))
+                    focus.requestFocus()
+                    keyboard?.show()
+                }
+            }
+        }
+        field.link?.let { request ->
+            fun restore() {
+                field.link = null
+                focus.requestFocus()
+                keyboard?.show()
+            }
+            LinkPopup(library, status, note, request, cursor?.roundToIntRect() ?: IntRect.Zero, ::restore) { target ->
+                val linked = session.command(WritingKey.LINK, false, request.start, target.id, request.source)
+                if (linked != null) {
+                    titles = titles + (target.id to target)
+                    apply(linked)
+                } else {
+                    android.widget.Toast.makeText(context, "The selected text changed", android.widget.Toast.LENGTH_SHORT).show()
+                }
+                restore()
+            }
+        }
     }
-    if (focused && !locked) {
+}
+
+@Composable
+internal fun MarkdownTools(field: MarkdownField) {
+    with(field) {
+        val current = document.value
+        fun update(edit: TextFieldValue) { document.value = edit }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-            SpellingMenu(spelling, session, ::apply)
+            SpellingMenu(spelling, session, field::apply)
             for ((name, cmd) in listOf("Outdent" to WritingKey.OUTDENT, "Indent" to WritingKey.INDENT,
                 "↑" to WritingKey.MOVE_UP, "↓" to WritingKey.MOVE_DOWN, "Undo" to WritingKey.UNDO,
                 "Redo" to WritingKey.REDO, "Continue" to WritingKey.CONTINUE)) {
@@ -511,7 +667,7 @@ internal fun LiveMarkdown(
                     }
                 }) { Text(name) }
             }
-            TextButton(onClick = { picker(null) }) { Text("Link") }
+            TextButton(onClick = { pick() }) { Text("Link") }
         }
     }
 }

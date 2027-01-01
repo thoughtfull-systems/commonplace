@@ -25,8 +25,6 @@ import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.Lifecycle
-import systems.thoughtfull.commonplace.core.WritingKey
-import systems.thoughtfull.commonplace.core.WritingSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
@@ -65,40 +63,35 @@ internal class MemoDraft(private val resume: TextRange = TextRange.Zero) {
 
 @Composable
 fun Editor(
-    library: Library, id: String, status: Status, open: (String) -> Unit, done: () -> Unit,
+    library: Library, id: String, status: Status, taskDrafts: MutableMap<String, String>,
+    open: (String) -> Unit, done: () -> Unit,
     highlight: String? = null, chat: () -> Unit,
 ) {
-    var note by remember { mutableStateOf<Note?>(null) }
+    val document = rememberEditorDraft()
+    var note by document::stored
+    val draft = document.value
+    var baseVersion by document::version
+    var activeTask by rememberSaveable(id) { mutableStateOf<String?>(null) }
+    val child = key(activeTask) { rememberEditorDraft() }
+    var rename by rememberSaveable(id) { mutableStateOf<String?>(null) }
+    var originalTitle by rememberSaveable(id) { mutableStateOf("") }
+    var savedTitle by rememberSaveable(id) { mutableStateOf("") }
+    var taskInput by rememberSaveable(id, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
+    var quickDraft by remember(id) { mutableStateOf(taskDrafts[id].orEmpty()) }
+    fun draftTask(text: String) {
+        quickDraft = text
+        if (text.isEmpty()) taskDrafts.remove(id) else taskDrafts[id] = text
+    }
+    var adding by rememberSaveable(id) { mutableStateOf(false) }
+    var focusEntry by remember { mutableStateOf(false) }
+    var showCompleted by rememberSaveable(id) { mutableStateOf(false) }
+    var focusChild by remember { mutableStateOf(false) }
     var members by remember { mutableStateOf(emptyList<Note>()) }
     var preview by remember { mutableStateOf(emptyList<String>()) }
     var finishing by remember { mutableStateOf<Note?>(null) }
     var backlinks by remember { mutableStateOf(emptyList<Note>()) }
     var related by remember { mutableStateOf(emptyMap<String, Note>()) }
-    val document = rememberSaveable(saver = remember { MemoDraft.saver { note?.body } }) { MemoDraft() }
-    var draft by document::value
-    var baseVersion by document::version
-    // Autosave updates the version while the same local editor keeps the undo stack.
-    var revision by remember(id) { mutableIntStateOf(0) }
-    val session = remember(id, revision) { WritingSession(draft.text) }
-    DisposableEffect(session) { onDispose { session.close() } }
-    fun replaceBody(body: String) {
-        if (body != draft.text) {
-            document.load(body)
-            revision++
-        }
-    }
-    var targets by remember { mutableStateOf(emptyMap<String, Note>()) }
-    LaunchedEffect(session, draft.text, status.generation) {
-        if (!draft.text.contains("[[") && !draft.text.contains("commonplace:note/")) {
-            targets = emptyMap()
-        } else {
-            delay(120)
-            val ids = session.targets()
-            targets = library.resolve(ids).filterValues { !it.trashed }
-        }
-    }
     var menu by remember { mutableStateOf(false) }
-    var previewMode by rememberSaveable(id) { mutableStateOf<Boolean?>(null) }
     var wideNotes by rememberSaveable { mutableStateOf(true) }
     var phoneNotes by rememberSaveable { mutableStateOf(false) }
     var pdfNotes by rememberSaveable { mutableStateOf<Boolean?>(null) }
@@ -109,21 +102,11 @@ fun Editor(
     var refresh by remember { mutableIntStateOf(0) }
     val action = rememberAction()
     val context = LocalContext.current
-    var linkStart by rememberSaveable { mutableIntStateOf(-1) }
-    var linkSource by rememberSaveable { mutableStateOf("") }
-    fun pickLink(token: String?) {
-        previewMode = false
-        linkSource = token ?: draft.text.substring(draft.selection.min, draft.selection.max)
-        linkStart = if (token == null) draft.selection.min else
-            (draft.selection.max - token.length).takeIf { it >= 0 && draft.text.startsWith(token, it) }
-                ?: (draft.selection.min - 2).coerceAtLeast(0)
-        dialog = "link"
-    }
-
+    var detailTarget by remember { mutableStateOf<Note?>(null) }
+    var projectTarget by remember { mutableStateOf<Note?>(null) }
     val wide = LocalConfiguration.current.screenWidthDp >= 840
-    val readingHeight = (LocalConfiguration.current.screenHeightDp.dp - 265.dp).coerceAtLeast(280.dp)
 
-    LaunchedEffect(status.generation, refresh) {
+    LaunchedEffect(status.generation, refresh, activeTask) {
         try {
             val latest = library.get(id)
             if (pdfNotes == null && latest.attachment?.isPdf == true && !latest.trashed) {
@@ -131,12 +114,7 @@ fun Editor(
                 // A link to a mark takes precedence over the phone's last visible pane.
                 pdfNotes = visible && (highlight == null || wide)
             }
-            if (baseVersion == null || (!action.busy && draft.text == note?.body)) {
-                replaceBody(latest.body)
-                baseVersion = latest.version
-            }
-            if (previewMode == null) previewMode = latest.opensInPreview
-            note = latest
+            document.receive(latest, action.busy)
             error = null
             members = when (latest.kind) {
                 "project" -> library.list(project = id)
@@ -144,6 +122,11 @@ fun Editor(
                 "series" -> library.list(series = id)
                 else -> emptyList()
             }
+            val selected = members.firstOrNull { it.id == activeTask }
+            if (selected != null) {
+                child.receive(selected, action.busy)
+                if (!showCompleted && selected.completed && !child.dirty && !action.busy) activeTask = null
+            } else if (activeTask != null && !child.dirty && !action.busy) activeTask = null
             if (latest.kind == "series") preview = library.preview(id = id)
             backlinks = library.list(backlinks = id)
             val refs = latest.links + listOfNotNull(latest.owner, latest.project, latest.blocker, latest.journal, latest.series) + members.mapNotNull { it.blocker }
@@ -155,18 +138,25 @@ fun Editor(
         }
     }
 
-    val dirty = baseVersion != null && draft.text != note?.body
+    val titleDirty = rename != null && taskInput.text != savedTitle
+    val dirty = document.dirty || child.dirty || titleDirty
+
     fun perform(next: suspend () -> Unit) {
-        val body = draft.text
-        val version = baseVersion
         action {
-            if (dirty && version != null) {
-                check(body.isNotBlank()) { "Write something or discard your changes." }
-                val updated = library.edit(id, body, version)
-                note = updated
-                baseVersion = updated.version
+            document.flush(library)
+            child.flush(library)
+            val key = rename
+            if (key != null && taskInput.text != savedTitle) {
+                val typed = taskInput.text
+                val latest = library.get(key)
+                val body = renamedBody(originalTitle, latest.body, typed)
+                val saved = library.edit(key, body, latest.version)
+                originalTitle = saved.body.substringBefore('\n')
+                savedTitle = typed
+                members = members.map { if (it.id == key) saved else it }
             }
-            next()
+            // A close or navigation must never drop text typed during the write.
+            if (!document.dirty && !child.dirty && (rename == null || taskInput.text == savedTitle)) next()
             refresh++
         }
     }
@@ -174,8 +164,10 @@ fun Editor(
     fun navigate(target: String) {
         if (!action.busy && target != id) perform { open(note?.destination(target) ?: target) }
     }
-    val saveable = note != null && dirty && !action.busy && action.error == null && draft.text.isNotBlank()
-    LaunchedEffect(draft.text, saveable) {
+    val saveable = note != null && dirty && !action.busy && action.error == null &&
+        (!document.dirty || draft.text.isNotBlank()) && (!child.dirty || child.value.text.isNotBlank()) &&
+        (!titleDirty || taskInput.text.isNotBlank())
+    LaunchedEffect(draft.text, child.value.text, taskInput.text, saveable) {
         if (saveable) {
             delay(600)
             perform {}
@@ -184,13 +176,112 @@ fun Editor(
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { if (saveable) perform {} }
     fun close() {
         if (action.busy) return
-        if (dirty && (action.error != null || draft.text.isBlank() || note == null)) dialog = "discard"
-        else if (dirty) perform { done() } else done()
+        if (dirty && (action.error != null || draft.text.isBlank() || note == null ||
+            (child.dirty && child.value.text.isBlank()) || (titleDirty && taskInput.text.isBlank()))) dialog = "discard"
+        else if (activeTask != null || rename != null) perform {
+            activeTask = null
+            rename = null
+        } else if (dirty) perform { done() } else done()
     }
     BackHandler { close() }
 
     val current = note
-    val previewing = previewMode == true
+    val primary = current?.let { rememberMarkdownField(document, library, status.generation, it) }
+    val active = child.stored?.takeIf { it.id == activeTask }
+    val currentMembers = if (active != null) members.map { if (it.id == active.id) active else it } else members
+    val inline = active?.let { key(it.id) { rememberMarkdownField(child, library, status.generation, it) } }
+    val tools = inline?.takeIf { it.focused } ?: primary?.takeIf { it.focused }
+    fun follow(target: String) {
+        when {
+            target.startsWith("http://") || target.startsWith("https://") ->
+                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, target.toUri())) }
+                    .onFailure { error = "No browser available to open this link." }
+            target.startsWith("commonplace:note/") -> navigate(target.substringAfter('/'))
+            target.substringBefore('#').matches(Regex("[0-9a-hjkmnp-tv-z]{26}")) -> navigate(target)
+        }
+    }
+    fun updateWork(target: Note, fields: List<Pair<String, Any?>>) = perform {
+        val updated = library.update(target.id, *fields.toTypedArray())
+        if (target.id == id) note = updated else {
+            members = members.map { if (it.id == updated.id) updated else it }
+            if (activeTask == target.id) {
+                child.receive(updated, false)
+                if (updated.project != id || (!showCompleted && updated.completed)) activeTask = null
+            }
+        }
+    }
+
+    fun complete(task: Note) {
+        if (task.series != null) perform { finishing = task }
+        else updateWork(task, listOf("completed" to !task.completed))
+    }
+    fun closeDrawer() = perform {
+        activeTask = null
+        if (noteScroll.layoutInfo.visibleItemsInfo.any { it.key == "editor/$id" }) primary?.focus?.requestFocus()
+    }
+    fun drawer(task: Note) {
+        if (activeTask == task.id) closeDrawer()
+        else perform {
+            rename = null
+            activeTask = task.id
+            focusChild = true
+        }
+    }
+    fun beginTitle(task: Note) = perform {
+        val latest = library.get(task.id)
+        activeTask = null
+        rename = task.id
+        originalTitle = latest.body.substringBefore('\n')
+        savedTitle = latest.title
+        taskInput = TextFieldValue(savedTitle, TextRange(0, savedTitle.length))
+    }
+    fun finishTitle() {
+        if (rename == null || action.busy) return
+        if (taskInput.text == savedTitle) rename = null
+        else perform { rename = null }
+    }
+    fun details(item: Note) = perform {
+        detailTarget = item
+        dialog = "details"
+    }
+    fun workFields(item: Note, inlineEditor: Boolean = false): (@Composable (Boolean, () -> Unit) -> Unit)? {
+        if (!item.work || item.trashed) return null
+        val owner = if (inlineEditor) current else related[item.project]
+        return { hint, start ->
+            WorkControls(item, owner, inlineEditor, !action.busy, hint, start,
+                toggle = { complete(item) },
+                edit = { name, field ->
+                    val fields = mutableListOf<Pair<String, Any?>>(name to field)
+                    if (name == "status") {
+                        fields += "waiting-for" to null
+                        fields += "blocked-by" to null
+                    }
+                    updateWork(item, fields)
+                },
+                details = { details(item) },
+                move = { perform { projectTarget = item; dialog = "parent" } },
+                parent = { item.project?.let(::navigate) },
+                recurrence = when {
+                    item.series != null -> ({ navigate(item.series) })
+                    item.kind == "project" && !item.archived -> ({ perform { dialog = "recurring" } })
+                    else -> null
+                },
+                expand = { navigate(item.id) },
+                close = ::closeDrawer,
+            )
+        }
+    }
+
+    val rows = remember(currentMembers, showCompleted) { visibleProjectTasks(currentMembers, showCompleted) }
+    fun quickAdd() {
+        val submitted = quickDraft
+        if (submitted.isBlank() || action.busy || current?.kind != "project" || current.archived) return
+        perform {
+            val added = library.create("task", workTitleSource(submitted), project = id)
+            if (quickDraft == submitted) draftTask("")
+            members = members + added
+        }
+    }
     val fileView = current?.attachment != null && !current.trashed
     val pdf = current?.attachment?.isPdf == true
     val notesVisible = if (pdf) pdfNotes == true else if (wide) wideNotes else phoneNotes
@@ -210,6 +301,10 @@ fun Editor(
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 @Composable fun option(name: String, click: () -> Unit) {
                     DropdownMenuItem(text = { Text(name) }, onClick = { menu = false; click() })
+                }
+                option("Copy note link") {
+                    val clipboard = context.getSystemService(ClipboardManager::class.java)
+                    clipboard?.setPrimaryClip(ClipData.newPlainText("Note link", current.uri))
                 }
                 option("Edit space dictionary…") {
                     perform {
@@ -252,12 +347,22 @@ fun Editor(
             }
         }
     }
-    ActionStatus(action)
+    if (tools != null && !tools.locked) MarkdownTools(tools)
+    // Keep the text and caret stationary during background saves.
+    Box(Modifier.fillMaxWidth().heightIn(min = 4.dp)) { ActionStatus(action) }
     error?.let { Failure(it) { if (current == null) close() else error = null } }
-    if (dirty && action.error != null && draft.text.isNotBlank()) {
-        TextButton(onClick = { action { library.capture(draft.text); done() } }) { Text("Save a copy in Inbox") }
+    if (dirty && action.error != null) {
+        TextButton(onClick = {
+            action {
+                for (body in listOfNotNull(draft.text.takeIf { document.dirty }, child.value.text.takeIf { child.dirty },
+                    taskInput.text.takeIf { titleDirty })) {
+                    if (body.isNotBlank()) library.capture(body)
+                }
+                done()
+            }
+        }) { Text("Save a copy in Inbox") }
     }
-    if (current == null) {
+    if (current == null || primary == null) {
         if (error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
     } else {
         Row(Modifier.fillMaxSize()) {
@@ -271,21 +376,15 @@ fun Editor(
             if (!fileView || notesVisible) LazyColumn(Modifier.weight(1f).fillMaxHeight(), state = noteScroll,
                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)) {
                 item {
-                    WorkspaceTitle(current.displayTitle, Modifier.padding(top = 7.dp, bottom = 9.dp))
+                    if (current.attachment != null && draft.text.isEmpty()) {
+                        WorkspaceTitle(current.displayTitle, Modifier.padding(top = 7.dp, bottom = 9.dp))
+                    }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Label(status.spaceName(current.space) + if (current.inbox) "  ·  Inbox" else "", Modifier.weight(1f))
                         Label(if (dirty) "Unsaved changes" else "Saved on device")
                     }
                     if (current.trashed) {
                         Button(enabled = !action.busy, onClick = { change("trashed" to false) }) { Text("Restore from Trash") }
-                    } else if (current.work) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(current.completed, enabled = !action.busy && !current.skipped && !(current.series != null && current.completed),
-                                onCheckedChange = { if (current.series == null) change("completed" to it) else finishing = current })
-                            Text(if (current.skipped) "Skipped" else if (current.completed) "Completed" else current.status.caption(),
-                                Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                            TextButton(enabled = !action.busy, onClick = { dialog = "details" }) { Text("Edit details") }
-                        }
                     }
                     current.owner?.let { article ->
                         Reference("Part of", related[article]) { navigate(article) }
@@ -314,48 +413,14 @@ fun Editor(
                             OutlinedButton(enabled = !action.busy, onClick = { finishing = current }) { Text("Complete or skip") }
                         }
                     }
-                    val summary = current.summary(related[current.blocker])
-                    if (summary.isNotBlank()) Label(summary, Modifier.padding(bottom = 6.dp))
-                    current.project?.let { key ->
-                        Reference("Project", related[key]) { navigate(key) }
-                    }
-                    current.blocker?.let { key ->
-                        Reference("Prerequisite", related[key]) { navigate(key) }
+                    if (!current.work) {
+                        val summary = current.summary(related[current.blocker])
+                        if (summary.isNotBlank()) Label(summary, Modifier.padding(bottom = 6.dp))
                     }
                 }
-                item {
-                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ClassicSegment(listOf("Markdown", "Preview"), if (previewing) "Preview" else "Markdown") {
-                            previewMode = it == "Preview"
-                        }
-                        Spacer(Modifier.weight(1f))
-                        if (!current.trashed) ClassicButton("Insert link") { pickLink(null) }
-                    }
-                    if (previewing) {
-                        MarkdownPreview(library,
-                            current.previewSource(draft.text),
-                            Modifier.fillMaxWidth().height(if (current.opensInPreview) readingHeight else 345.dp).classicPanel().padding(2.dp),
-                            open = ::navigate)
-                    } else LiveMarkdown(
-                        session, draft, targets, current.trashed && !dirty, library, status.generation, current,
-                        changed = { draft = it }, pick = ::pickLink,
-                        follow = { target ->
-                            when {
-                                target.startsWith("http://") || target.startsWith("https://") ->
-                                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, target.toUri())) }
-                                target.startsWith("commonplace:note/") -> navigate(target.substringAfter('/'))
-                                target.substringBefore('#').matches(Regex("[0-9a-hjkmnp-tv-z]{26}")) -> navigate(target)
-                            }
-                        },
-                    )
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        TextButton(onClick = {
-                            val clipboard = context.getSystemService(ClipboardManager::class.java)
-                            clipboard?.setPrimaryClip(ClipData.newPlainText("Note link", current.uri))
-                        }) { Text("Copy link") }
-
-                    }
+                item(key = "editor/$id") {
+                    LiveMarkdown(primary, library, status, current, noteScroll, ::follow, workFields(current),
+                        workDetails = if (current.work) ({ details(current) }) else null)
                 }
                 if (current.kind == "entry" && !current.trashed) item {
                     current.answerLabels().forEach { Text(it, Modifier.padding(vertical = 4.dp)) }
@@ -389,20 +454,54 @@ fun Editor(
                     }
                 }
                 if (current.kind == "project" && !current.trashed) {
-                    item {
-                        HorizontalDivider()
+                    item(key = "tasks/$id") {
+                        HorizontalDivider(Modifier.padding(top = 12.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Tasks", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                            Label("${members.count { it.completed }} of ${members.size}")
-                            TextButton(enabled = !action.busy && !current.archived,
-                                onClick = { dialog = "add" }) { Text("Add task") }
+                            if (members.isNotEmpty()) {
+                                Label(members.count { it.completed }.toString() + " of " + members.size)
+                                TextButton(enabled = !action.busy, onClick = {
+                                    perform {
+                                        if (active?.completed == true && showCompleted) activeTask = null
+                                        showCompleted = !showCompleted
+                                    }
+                                }) { Text(if (showCompleted) "Hide completed" else "Show completed") }
+                            }
                         }
                     }
-                    itemsIndexed(members, key = { _, task -> task.id }) { index, task ->
-                        MemberRow(task, related[task.blocker], !action.busy, index, members.size, { navigate(task.id) },
-                            { if (task.series == null) perform { library.update(task.id, "completed" to !task.completed) }
-                              else finishing = task },
-                            { perform { library.reorder(task.id, it) } })
+                    itemsIndexed(rows, key = { _, task -> task.id }) { _, task ->
+                        if (rename == task.id) TitleField(taskInput, { taskInput = it }, ::finishTitle, {
+                            rename = null
+                            action.error = null
+                            refresh++
+                        }) else {
+                            ProjectRow(task, related[task.blocker], action.busy, activeTask == task.id,
+                                members.indexOfFirst { it.id == task.id }, members.size, { drawer(task) },
+                                { navigate(task.id) }, { beginTitle(task) }, { complete(task) },
+                                { perform { library.reorder(task.id, it) } })
+                        }
+                        if (task.id == activeTask && inline != null) {
+                            key(task.id) {
+                                LiveMarkdown(inline, library, status, active, noteScroll, ::follow,
+                                    workFields(active, true), ::closeDrawer, { details(active) })
+                                if (focusChild) LaunchedEffect(inline) {
+                                    inline.focus.requestFocus()
+                                    focusChild = false
+                                }
+                            }
+                        }
+                    }
+                    if (!current.archived) item(key = "new-task/$id") {
+                        if (adding || members.isNotEmpty() || quickDraft.isNotEmpty()) {
+                            QuickTask(quickDraft, ::draftTask, action.busy, ::quickAdd, focusEntry, { focusEntry = false }) {
+                                draftTask("")
+                                adding = false
+                                if (noteScroll.layoutInfo.visibleItemsInfo.any { it.key == "editor/$id" }) primary.focus.requestFocus()
+                            }
+                        } else TextButton(onClick = {
+                            adding = true
+                            focusEntry = true
+                        }) { Text("Add a task") }
                     }
                 }
                 if (current.links.isNotEmpty()) item {
@@ -438,30 +537,27 @@ fun Editor(
             "questions" -> JournalForm(library, current, current.body, { dialog = null }) { dialog = null; refresh++ }
             "entry" -> EntryForm(library, id, cancel = { dialog = null }) { dialog = null; open(it.id) }
             "answers" -> EntryForm(library, current.journal.orEmpty(), current, cancel = { dialog = null }) {
-                replaceBody(it.body)
+                document.replaceBody(it.body)
                 baseVersion = it.version
                 note = it
                 dialog = null
                 refresh++
             }
-            "details" -> WorkDetails(library, status, current, related, cancel = { dialog = null }) { fields ->
-                dialog = null
-                if (fields.isNotEmpty()) change(*fields.toTypedArray())
+            "details" -> {
+                val target = detailTarget ?: current
+                WorkDetails(library, status, target, related + (id to current), cancel = { dialog = null }) { fields ->
+                    dialog = null
+                    if (fields.isNotEmpty()) updateWork(target, fields)
+                }
             }
-            "add" -> NewNote(library, status.spaceName(current.space), id, { dialog = null }) {
-                refresh++
-                dialog = null
+            "parent" -> projectTarget?.let { target ->
+                NotePicker(library, status, "Move to project", target.id, "project", target.space,
+                    cancel = { dialog = null }) {
+                    dialog = null
+                    updateWork(target, listOf("project" to it.id))
+                }
             }
-            "link" -> NotePicker(library, status, "Insert link", id,
-                createLink = true, linkSpace = current.space, initialQuery = linkSource.removeSurrounding("[[", "]]").removePrefix("[["),
-                cancel = { dialog = null }) { target ->
-                val result = session.command(WritingKey.LINK, false, linkStart, target.id, linkSource)
-                if (result != null) {
-                    draft = result.field()
-                    targets = targets + (target.id to target)
-                } else error = "The selected text changed"
-                dialog = null
-            }
+            "recurring" -> SeriesForm(library, null, current.id, "", { dialog = null }) { refresh++; dialog = null }
             "move" -> MoveNote(current, status, cancel = { dialog = null }) { target ->
                 dialog = null
                 perform { note = library.move(id, target) }
@@ -541,7 +637,7 @@ private fun MoveNote(note: Note, status: Status, cancel: () -> Unit, move: (Stri
             when {
                 note.series != null -> Text("Move the series to take all its occurrences with it.")
                 note.journal != null -> Text("Move the journal to take all its entries with it.")
-                note.project != null -> Text("Clear the project in Edit details first, or move the entire project.")
+                note.project != null -> Text("Choose Standalone task in the Project menu first, or move the entire project.")
                 options.isEmpty() -> Text("Create or join another space in Spaces & sync first.")
                 else -> LazyColumn {
                     if (note.kind == "project") item { Text("All tasks move with the project.") }

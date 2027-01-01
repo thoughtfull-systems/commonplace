@@ -118,6 +118,9 @@ private fun ColumnScope.LibraryScreen(library: Library, initialNote: String?, in
         open = { chat = false; if (it != note) history = history + it },
         close = { chat = false })
     val sessions = rememberSaveableStateHolder()
+    // Closing a clean note removes its editor session. A title waiting in
+    // quick entry still belongs to that project when it is opened again.
+    val taskDrafts = rememberSaveable { hashMapOf<String, String>() }
     BackHandler(enabled = !inboxReview && hub.isNotEmpty()) { hub = "" }
     BackHandler(enabled = !inboxReview && settings) { settings = false }
     when {
@@ -125,7 +128,7 @@ private fun ColumnScope.LibraryScreen(library: Library, initialNote: String?, in
         settings -> Spaces(library, state, invitation, { status = it }) { settings = false }
         note != null -> sessions.SaveableStateProvider("note/$note") {
             val target = noteTarget(note)
-            Editor(library, target.id, state, open = { history = history + it },
+            Editor(library, target.id, state, taskDrafts, open = { history = history + it },
                 done = { sessions.removeState("note/$note"); history = history.dropLast(1) }, highlight = target.highlight, chat = { chat = true })
         }
         hub == "spaced" -> SpacedReview(library, state, null) { hub = "" }

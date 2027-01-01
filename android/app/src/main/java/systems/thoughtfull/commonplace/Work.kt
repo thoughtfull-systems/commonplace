@@ -2,9 +2,6 @@ package systems.thoughtfull.commonplace
 
 import android.app.DatePickerDialog
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -15,8 +12,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -115,38 +110,16 @@ fun NewNote(
 @Composable
 fun NotePicker(
     library: Library, status: Status, title: String, exclude: String,
-    kind: String? = null, space: String? = null, createLink: Boolean = false, linkSpace: String? = null, initialQuery: String = "", cancel: () -> Unit, choose: (Note) -> Unit,
+    kind: String? = null, space: String? = null, cancel: () -> Unit, choose: (Note) -> Unit,
 ) {
-    val search = remember { FocusRequester() }
-    var query by rememberSaveable { mutableStateOf(initialQuery) }
-    val create = rememberAction()
+    var query by rememberSaveable { mutableStateOf("") }
     var matches by remember(query, status.generation) { mutableStateOf<List<Note>?>(null) }
     var error by remember(query, status.generation) { mutableStateOf<String?>(null) }
-    var submit by remember(query) { mutableStateOf(false) }
-    fun createTarget() {
-        val title = query.trim()
-        if (createLink && title.isNotEmpty() && !create.busy) {
-            create { choose(library.create("memo", "# $title", space = linkSpace)) }
-        }
-    }
-    // Wait for this exact query before handling Enter. Prefer linking an
-    // existing note, even if the keyboard was faster than the search.
-    LaunchedEffect(submit, matches, error) {
-        if (!submit || create.busy) return@LaunchedEffect
-        if (error != null) {
-            submit = false
-            return@LaunchedEffect
-        }
-        val hits = matches ?: return@LaunchedEffect
-        submit = false
-        hits.firstOrNull()?.let(choose) ?: createTarget()
-    }
     LaunchedEffect(query, status.generation) {
         try {
             if (query.isNotBlank()) delay(140)
-            matches = library.list(kind = kind, space = space, text = query, linkPicker = createLink)
+            matches = library.list(kind = kind, space = space, text = query)
                 .filter { it.id != exclude && (kind == null || (!it.archived && !it.completed)) }
-                .let { notes -> if (createLink) notes.take(20) else notes }
             error = null
         } catch (e: CancellationException) {
             throw e
@@ -155,17 +128,13 @@ fun NotePicker(
         }
     }
     AlertDialog(
-        onDismissRequest = { if (!create.busy) cancel() },
+        onDismissRequest = cancel,
         title = { Text(title) },
         text = {
             Column {
-                if (createLink) LaunchedEffect(Unit) { search.requestFocus() }
-                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().focusRequester(search),
-                    singleLine = true, placeholder = { Text("Search by title or text") },
-                    keyboardOptions = if (createLink) KeyboardOptions(imeAction = ImeAction.Go) else KeyboardOptions.Default,
-                    keyboardActions = KeyboardActions(onGo = { submit = true }))
+                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(),
+                    singleLine = true, placeholder = { Text("Search by title or text") })
                 Spacer(Modifier.height(10.dp))
-                create.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 val rows = matches
                 when {
                     error != null -> Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)
@@ -173,11 +142,9 @@ fun NotePicker(
                     rows.isEmpty() -> Text("No matching notes")
                     else -> LazyColumn(Modifier.heightIn(max = 320.dp)) {
                         items(rows, key = { it.id }) { note ->
-                            Column(Modifier.fillMaxWidth().clickable(enabled = !create.busy) { choose(note) }.padding(vertical = 10.dp)) {
+                            Column(Modifier.fillMaxWidth().clickable { choose(note) }.padding(vertical = 10.dp)) {
                                 Text(note.displayTitle, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                val recurring = createLink && (note.series != null || note.kind == "series")
                                 Label(note.kind.caption() + "  ·  " + status.spaceName(note.space) +
-                                    (if (recurring) "  ·  Recurring" else "") +
                                     (if (note.archived) "  ·  Archived" else ""))
                             }
                             HorizontalDivider()
@@ -186,12 +153,7 @@ fun NotePicker(
                 }
             }
         },
-        confirmButton = {
-            if (createLink && query.isNotBlank()) TextButton(enabled = !create.busy, onClick = ::createTarget) {
-                Text("Create “${query.trim()}”", maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        },
-        dismissButton = { TextButton(enabled = !create.busy, onClick = cancel) { Text("Cancel") } },
+        confirmButton = { TextButton(onClick = cancel) { Text("Cancel") } },
     )
 }
 
