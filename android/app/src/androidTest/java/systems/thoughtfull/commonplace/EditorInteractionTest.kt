@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -73,6 +74,34 @@ class EditorInteractionTest {
         val task = library.list(project = project.id).single()
         assertEquals("Buy seeds\nCompare varieties.", task.body)
         assertEquals(project.body, library.get(project.id).body)
+    }
+
+    @Test fun longNotesKeepOneImeSelectionThroughScrollAndUndo() = withProject { library, _ ->
+        val source = buildString {
+            repeat(430) { append("Paragraph $it with **seeds** and _bulbs_ to plant by the fence.\n") }
+            append("Last row")
+        }
+        val memo = library.create("memo", source)
+        ui.runOnIdle { activeProject.value = memo.id }
+        val field = await(hasSetTextAction() and hasText("Paragraph 0", substring = true))
+        field.performClick()
+        field.performTextInputSelection(TextRange(source.length), relativeToOriginalText = true)
+        await(hasText("Last row", substring = true) and hasSetTextAction())
+        field.performTextInput(" here")
+        field.performKeyInput { pressKey(Key.DirectionLeft) }
+        field.performTextInput("!")
+        await(hasText("Last row her!e", substring = true))
+        button("Undo")
+        await(hasText("Last row here", substring = true))
+        ui.onRoot().performTouchInput { swipeDown() }
+        ui.onRoot().performTouchInput { swipeDown() }
+        ui.waitForIdle()
+        field.performTextInputSelection(TextRange(3), relativeToOriginalText = true)
+        await(hasText("Paragraph 0", substring = true))
+        field.performTextInput("x")
+        ui.waitUntil(8000) {
+            runBlocking { library.get(memo.id).body == "Parx" + source.drop(3) + " here" }
+        }
     }
 
     @Test fun unsubmittedTitlesStayWithTheirOwnProject() = withProject { library, first ->

@@ -3,6 +3,7 @@ package systems.thoughtfull.commonplace
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import systems.thoughtfull.commonplace.core.WritingKey
@@ -15,6 +16,126 @@ import org.junit.Test
 import org.json.JSONArray
 
 class LiveMarkdownTest {
+    @Test fun neutralCaretMotionKeepsTheSameLayoutAndRevealsOnlyTouchedMarkup() {
+        val note = "🌱 start **strong** middle _italic_ end"
+        WritingSession(note).use { session ->
+            val projection = MarkdownProjection(session)
+            fun at(offset: Int) = projection.show(TextRange(offset), true, note)
+            val first = at(3)
+            val moved = session.navigate(WritingKey.RIGHT, false)!!
+            assertEquals(4, moved.head)
+            assertSame(first, at(moved.head))
+            val inside = at(note.indexOf("strong"))
+            assertNotSame(first, inside)
+            assertSame(inside, at(note.indexOf("strong") + 3))
+            val plain = at(note.indexOf("middle") + 2)
+            assertNotSame(inside, plain)
+            assertSame(plain, projection.show(TextRange(5, 3), true, note))
+            session.input(3, 5, "go", true)
+            assertEquals(TextRange(5, 3), session.command(WritingKey.UNDO, false, -1, "", "")!!.field().selection)
+        }
+    }
+
+    @Test fun incrementalRunsMatchAFreshLinuxProjectionAfterEveryEditAndUndo() {
+        val note = "We plant seeds in spring.\n" + "Leaf **green** _growth_ and mature **roots**.\n".repeat(300)
+        val colors = lightColorScheme()
+        WritingSession(note).use { session ->
+            val cache = MarkdownProjection(session)
+            fun compare(edit: TextFieldValue) {
+                val current = cache.show(edit.selection, true, edit.text)
+                val refreshed = cache.layout(edit.text) { current.render(edit.text, colors) { 0f } }
+                val clean = session.show(edit.selection.start, edit.selection.end, true)
+                assertEquals(clean, current)
+                val expected = clean.render(edit.text, colors) { 0f }
+                assertEquals(expected.text, refreshed.text)
+                for (at in edit.text.indices step 7) {
+                    assertEquals(expected.offsetMapping.originalToTransformed(at),
+                        refreshed.offsetMapping.originalToTransformed(at))
+                }
+                for (at in expected.text.indices step 7) {
+                    assertEquals(expected.offsetMapping.transformedToOriginal(at),
+                        refreshed.offsetMapping.transformedToOriginal(at))
+                }
+            }
+            compare(TextFieldValue(note, TextRange(3)))
+            compare(session.input(3, 3, "🪴", true).field())
+            compare(session.input(3, 5, "now ", true).field())
+            compare(session.input(3, 7, "", true).field())
+            compare(session.input(0, 0, "~~~\n", false).field())
+            compare(session.command(WritingKey.UNDO, false, -1, "", "")!!.field())
+        }
+    }
+
+    @Test fun committedPunctuationAfterCompositionRunsOnlyTheFinalShortcut() {
+        val list = "- plan"
+        val before = TextFieldValue(list, TextRange(list.length), composition = TextRange(2, list.length))
+        for (word in listOf("plan", "plant")) {
+            WritingSession(list).use { session ->
+                val next = "- $word\n"
+                val result = session.accept(before, TextFieldValue(next, TextRange(next.length)))
+                assertEquals("- $word\n- ", result.source)
+                assertEquals(result.source.length, result.head)
+                assertEquals("- $word", session.command(WritingKey.UNDO, false, -1, "", "")!!.source)
+            }
+        }
+        WritingSession("[").use { session ->
+            val first = TextFieldValue("[", TextRange(1), composition = TextRange(0, 1))
+            assertEquals("[[", session.accept(first, TextFieldValue("[[", TextRange(2))).picker)
+        }
+        WritingSession("one").use { session ->
+            val composing = TextFieldValue("one", TextRange(3), composition = TextRange(0, 3))
+            val next = TextFieldValue("one[[", TextRange(5), composition = TextRange(3, 5))
+            assertNull(session.accept(composing, next).picker)
+            assertEquals("one", session.command(WritingKey.UNDO, false, -1, "", "")!!.source)
+            assertEquals("one[[", session.command(WritingKey.REDO, false, -1, "", "")!!.source)
+        }
+    }
+
+    @Test fun paragraphReuseRebasesFollowingRowsAndRemeasuresOnlyTheNewRun() {
+        val source = (1..210).joinToString("\n") { "Row $it: " + "sample ".repeat(10) }
+        val cache = ParagraphLayout()
+        var measured = 0
+        fun measure(text: String) = cache.measure(AnnotatedString(text)) {
+            measured++
+            it.text.count { c -> c == '\n' } * 30 + 30
+        }
+        val first = measure(source)
+        assertTrue(first.blocks.size > 10)
+        assertEquals(first.blocks.size, measured)
+        val at = first.blocks[3].start + 10
+        measured = 0
+        val second = measure(source.replaceRange(at, at + 3, "new"))
+        assertEquals(1, measured)
+        assertEquals(first.blocks, second.blocks)
+        val window = second.visible(2500, 3100)
+        assertTrue(window.top > 0 && window.bottom > 0)
+        assertEquals(6300, window.top + window.bottom + (source.substring(window.start, window.end).count { it == '\n' } + 1) * 30)
+        val view = window.crop(androidx.compose.ui.text.input.TransformedText(AnnotatedString(source),
+            androidx.compose.ui.text.input.OffsetMapping.Identity))
+        val map = view.offsetMapping
+        for (i in window.start..window.end) assertEquals(i, map.transformedToOriginal(map.originalToTransformed(i)))
+        assertEquals(0, map.originalToTransformed(0))
+        assertEquals(view.text.length, map.originalToTransformed(source.length))
+        assertEquals(source.substring(window.start, window.end), view.text.text)
+    }
+
+    @Test fun quoteBarsAndCodeShadingIncludeBlankLinesAndDistinguishInlineCode() {
+        val source = "> one\n>\n> > two\n\n~~~\nfirst\n\nlast\n~~~\n\ninline " + "\u0060example\u0060"
+        WritingSession(source).use { session ->
+            val rows = session.show(0, 0, false).indents
+            assertEquals(listOf(1, 1, 2), rows.filter { it.depth > 0 }.map { it.depth })
+            assertEquals(listOf("~~~", "first", "", "last", "~~~"),
+                rows.filter { it.shaded }.map { source.substring(it.start, it.end).trimEnd('\n') })
+        }
+    }
+
+    @Test fun selectingAnEmbedTintsItsPictureButSelectingSourceCharactersDoesNot() {
+        assertTrue(TextRange(4, 22).coversPreview(4, 22))
+        assertTrue(TextRange(23, 3).coversPreview(4, 22))
+        assertFalse(TextRange(7, 11).coversPreview(4, 22))
+        assertFalse(TextRange(4).coversPreview(4, 22))
+    }
+
     @Test fun plainTaskTitlesMatchProjectHeadingsWithoutEditingTheBody() {
         fun size(source: String, work: Boolean): Float {
             WritingSession(source).use { editor ->
@@ -31,6 +152,25 @@ class LiveMarkdownTest {
         val task = size(plain, true)
         assertEquals(size("# $plain", false), task, 0.01f)
         assertTrue(task > size(plain, false))
+    }
+
+    @Test fun androidDragHandlesMatchLinuxWordAndLineSelectionAcrossAnEmoji() {
+        val source = "our 🌱\none two three\nlast"
+        WritingSession(source).use { session ->
+            assertEquals(TextRange(11, 14), session.selectRun(11, 11, false).field(source).selection)
+            assertEquals(TextRange(14, 7), session.selectRun(11, 7, false).field(source).selection)
+            assertEquals(TextRange(7, 21), session.selectRun(11, 11, true).field(source).selection)
+            assertEquals(TextRange(21, 0), session.selectRun(11, 0, true).field(source).selection)
+        }
+        val markup = "🌱 try **green** now"
+        WritingSession(markup).use { session ->
+            val end = TextRange(markup.length)
+            session.show(end.end, end.end, true)
+            val from = markup.indexOf("green")
+            assertEquals(TextRange(from - 2, end.end), session.adjustHandles(end, TextRange(from, end.end)))
+            session.show(end.end, end.end, true)
+            assertEquals(TextRange(end.end, from - 2), session.adjustHandles(end, TextRange(end.end, from)))
+        }
     }
 
     @Test fun sharedZibaldoneEditsPreserveTextSelectionProjectionAndHistory() {
@@ -119,7 +259,7 @@ class LiveMarkdownTest {
             val short = session.verticalMove(10, 65.0, true)
             session.show(short.anchor, short.head, true)
             assertEquals(65.0, session.verticalGoal())
-            assertEquals(TextRange(7, 16), session.verticalMove(16, 65.0, true).field().selection)
+            assertEquals(TextRange(7, 16), session.verticalMove(16, 65.0, true).let { TextRange(it.anchor, it.head) })
             session.verticalMove(10, 65.0, false)
             assertEquals(9, session.command(WritingKey.LEFT, false, -1, "", "")!!.head)
             assertNull(session.verticalGoal())

@@ -1,6 +1,7 @@
 package systems.thoughtfull.commonplace
 
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.lazy.LazyListState
@@ -27,6 +28,10 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.isCtrlPressed
+import androidx.compose.ui.input.pointer.isMetaPressed
+import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.*
@@ -71,16 +76,23 @@ internal fun WritingView.render(
     prefixWidthEm: (AnnotatedString) -> Float,
 ): TransformedText {
     val forward = IntArray(source.length + 1)
-    val backward = ArrayList<Int>(source.length + 1)
+    // Primitive arrays keep touch offsets cheap without boxing every UTF-16
+    // unit. A note with projected labels may expand beyond its source length.
+    var backward = IntArray(source.length + 1)
+    var mapped = 0
+    fun map(at: Int) {
+        if (mapped == backward.size) backward = backward.copyOf(mapped + mapped / 2 + 16)
+        backward[mapped++] = at
+    }
     val content = AnnotatedString.Builder()
     var at = 0
     fun append(end: Int) {
         val base = content.length
         for (i in at until end) {
             forward[i] = base + i - at
-            backward.add(i)
+            map(i)
         }
-        content.append(source.substring(at, end))
+        if (end > at) content.append(source, at, end)
         at = end
     }
     val grids = tables.associateBy { it.start }
@@ -116,7 +128,7 @@ internal fun WritingView.render(
         }
         for (i in change.label.indices) {
             // Movement through a preview enters the nearest editable source line.
-            backward.add(when {
+            map(when {
                 expanded -> at + (i - before).coerceIn(0, count)
                 drawing != null -> if (i < change.label.length / 2 || preview?.inline == true) drawing.cursor else drawing.lastLine
                 grid != null -> if (i < change.label.length / 2) grid.cursor else grid.lastLine
@@ -136,7 +148,7 @@ internal fun WritingView.render(
     }
     append(source.length)
     forward[at] = content.length
-    backward.add(at)
+    map(at)
     for (run in styles) {
         val start = forward[run.start]
         val end = forward[run.end]
@@ -149,11 +161,12 @@ internal fun WritingView.render(
         val end = forward[source.indexOf('\n').let { if (it < 0) source.length else it }]
         if (end > 0) content.addStyle(Look.Heading(1u).span(colors), 0, end)
     }
-    if (indents.isNotEmpty()) {
+    if (indents.any { it.prefixEnd > it.start || it.padding > 0 || it.depth > 0 }) {
         // Measure the visible marker with the same spans as the field. A checkbox,
         // for example, can be a different width from both its source and a bullet.
         val styled = content.toAnnotatedString()
         for (line in indents) {
+            if (line.prefixEnd == line.start && line.padding == 0 && line.depth == 0) continue
             val start = forward[line.start]
             val end = forward[line.end]
             if (start >= end) continue
@@ -163,13 +176,11 @@ internal fun WritingView.render(
             content.addStyle(ParagraphStyle(textIndent = TextIndent(left.em, (left + hanging).em)), start, end)
         }
     }
-    return TransformedText(content.toAnnotatedString(), object : OffsetMapping {
-        override fun originalToTransformed(offset: Int) = forward[offset.coerceIn(forward.indices)]
-        override fun transformedToOriginal(offset: Int) = backward[offset.coerceIn(backward.indices)]
-    })
+    return TransformedText(content.toAnnotatedString(), SourceOffsets(forward, backward, mapped))
 }
 
 internal fun WritingResult.field() = TextFieldValue(source, TextRange(anchor, head))
+internal fun WritingSelection.field(source: String) = TextFieldValue(source, TextRange(anchor, head))
 
 // Prefer the selection when a character repeats its neighbor. Autocorrect can also replace
 // an earlier word or an entire composing span.
@@ -181,8 +192,13 @@ internal fun WritingSession.accept(before: TextFieldValue, next: TextFieldValue)
     val inserted = new.length - old.length + b - a
     val typing = inserted >= 0 && new.regionMatches(0, old, 0, a) &&
         new.regionMatches(a + inserted, old, b, old.length - b)
-    if (typing && next.composition == null && before.composition == null) {
-        return input(a, b, new.substring(a, a + inserted), true)
+    if (typing && next.composition == null) {
+        val typed = new.substring(a, a + inserted)
+        // Some keyboards commit the previous word and send its punctuation
+        // together. Only the new delimiter is structural, never the preedit.
+        if (before.composition == null || typed == "\n" || typed == "[" || typed == "[[") {
+            return input(a, b, typed, true)
+        }
     }
     var start = 0
     while (start < minOf(old.length, new.length) && old[start] == new[start]) start++
@@ -197,7 +213,28 @@ internal fun WritingSession.accept(before: TextFieldValue, next: TextFieldValue)
         end++
         limit++
     }
-    return input(start, end, new.substring(start, limit), false)
+    val replacement = new.substring(start, limit)
+    if (before.composition != null && next.composition == null && next.selection.collapsed &&
+        next.selection.end == limit && end == before.selection.end && replacement.endsWith('\n') &&
+        replacement.count { it == '\n' } == 1 && '\n' !in old.substring(start, end)
+    ) {
+        // Autocorrect and Enter can arrive in a single replacement. Commit
+        // the correction literally, then run the normal list/quote command.
+        val corrected = input(start, end, replacement.dropLast(1), false)
+        return input(corrected.head, corrected.head, "\n", true)
+    }
+    return input(start, end, replacement, false)
+}
+
+// GTK extends from the stationary end. Android allows dragging either
+// handle, and the range must retain the direction originally supplied by the IME.
+internal fun WritingSession.adjustHandles(previous: TextRange, next: TextRange): TextRange? {
+    if (next.collapsed || previous == next) return null
+    return when {
+        next.start == previous.start -> dragSelection(next.start, next.end)?.let { TextRange(it.anchor, it.head) }
+        next.end == previous.end -> dragSelection(next.end, next.start)?.let { TextRange(it.head, it.anchor) }
+        else -> null
+    }
 }
 
 private val navigationKeys = setOf(
@@ -296,6 +333,11 @@ internal class MarkdownField(
 
     fun key(action: WritingKey, extend: Boolean = false, at: Int = -1): Boolean {
         if (locked && action !in navigationKeys) return false
+        if (action in navigationKeys) {
+            val selection = session.navigate(action, extend) ?: return false
+            document.value = selection.field(document.value.text)
+            return true
+        }
         val response = session.command(action, extend, at, "", "") ?: return false
         apply(response)
         return true
@@ -358,8 +400,9 @@ internal fun LiveMarkdown(
     val reveal = remember { BringIntoViewRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     var resources by remember(session) { mutableIntStateOf(0) }
-    val display = remember(titled, value.text, value.selection, titles, focused, locked, resources) {
-        titled.show(value.selection.start, value.selection.end, focused && !locked)
+    val projection = remember(titled, titles, resources, colors, style, note.work) { MarkdownProjection(titled) }
+    val display = remember(projection, value.text, value.selection, focused, locked) {
+        projection.show(value.selection, focused && !locked, value.text)
     }
     val assets = rememberLiveAssets(session, library, display, titles, generation) { resources++ }
     val density = LocalDensity.current.density
@@ -373,12 +416,18 @@ internal fun LiveMarkdown(
         val current = field.document.value
         if (input.text == current.text) {
             val selection = input.selection
-            if (input.composition == null && current.composition == null &&
-                !selection.collapsed && selection.start == current.selection.start &&
-                selection.end != current.selection.end
+            if (current.composition != null && input.composition == null && selection.collapsed &&
+                selection == current.selection && selection.end >= 2 && current.composition?.end == selection.end &&
+                input.text.startsWith("[[", selection.end - 2)
             ) {
-                session.dragSelection(selection.start, selection.end)?.let {
-                    update(input.copy(selection = TextRange(it.anchor, it.head)))
+                // finishComposingText can commit both brackets with no text delta.
+                update(input)
+                field.pick("[[")
+                return
+            }
+            if (input.composition == null && current.composition == null && !selection.collapsed) {
+                session.adjustHandles(current.selection, selection)?.let {
+                    update(input.copy(selection = it))
                     return
                 }
             }
@@ -409,25 +458,62 @@ internal fun LiveMarkdown(
         }
         val workTitle = note.kind == "task" || note.kind == "project"
         val rawView = remember(display, grids, previews, value.text, colors, style, measurer, emPx, blank, lineHeight, workTitle) {
-            display.render(value.text, colors, grids.associate { it.source.start to it.lines },
-                previews, blank.size.width.coerceAtLeast(1).toFloat(), lineHeight, workTitle) { prefix ->
-                val row = measurer.measure(prefix, style = style, softWrap = false)
-                row.getHorizontalPosition(prefix.length, usePrimaryDirection = true) / emPx
+            projection.layout(value.text, workTitle) {
+                display.render(value.text, colors, grids.associate { it.source.start to it.lines },
+                    previews, blank.size.width.coerceAtLeast(1).toFloat(), lineHeight, workTitle) { prefix ->
+                    val row = measurer.measure(prefix, style = style, softWrap = false)
+                    row.getHorizontalPosition(prefix.length, usePrimaryDirection = true) / emPx
+                }
             }
         }
         val gap = if (controls == null) 0 else (controlsHeight + lineHeight - 1) / lineHeight
         val view = remember(rawView, value.text, gap) { rawView.withWorkGap(value.text, gap) }
-        val marked = remember(view, spelling.marks, colors.error) { view.underline(spelling.marks, colors.error) }
+        val full = remember(view, spelling.marks, colors.error) { view.underline(spelling.marks, colors.error) }
+        val paragraphs = rememberParagraphs(full.text, measurer, style, width)
+        val viewport = paragraphs.window(pageScroll, note.id)
+        // CursorAnchorInfo asks for the bounding box of *every* composing
+        // character. Never collapse an active IME span into a padding edge.
+        val composing = value.composition
+        val window = if (composing == null || viewport == null || paragraphs == null) viewport else {
+            val start = full.offsetMapping.originalToTransformed(composing.min)
+            val end = full.offsetMapping.originalToTransformed(composing.max)
+            if (start >= viewport.start && end <= viewport.end) viewport
+            else paragraphs.visible(paragraphs.topOf(start), paragraphs.topOf(end) + 1)
+        }
+        val marked = remember(full, window) { window?.crop(full) ?: full }
+        val leading = window?.top ?: 0
+        val trailing = window?.bottom ?: 0
+        val pixels = LocalDensity.current
+        fun visible(source: Int) = window == null || full.offsetMapping.originalToTransformed(source) in window.start..window.end
+        val visibleGrids = remember(grids, window, full) { grids.filter { visible(it.source.start) } }
+        val visiblePreviews = remember(previews, window, full) { previews.filter { visible(it.source.start) } }
+        val decorations = remember(display.indents, full, window) {
+            display.indents.filter { (it.depth > 0 || it.shaded) && visible(it.start) }
+        }
         val latest by rememberUpdatedState(marked)
-        val currentGrids by rememberUpdatedState(grids)
-        val latestPreviews by rememberUpdatedState(previews)
+        val currentGrids by rememberUpdatedState(visibleGrids)
+        val latestPreviews by rememberUpdatedState(visiblePreviews)
         // A late image or diagram must not move the line held at the top of
         // the viewport. Only the item crossing that edge can move the page.
-        val prior = remember(session, value.text) { arrayOfNulls<Pair<TextLayoutResult, TransformedText>>(1) }
+        val prior = remember(session, value.text, window?.start) { arrayOfNulls<Pair<TextLayoutResult, TransformedText>>(1) }
         val result = layout?.takeIf { it.layoutInput.text == marked.text }
-        val cursor = result?.getCursorRect(marked.offsetMapping.originalToTransformed(value.selection.end))
+        val cursor = result?.takeIf { visible(value.selection.end) }
+            ?.getCursorRect(marked.offsetMapping.originalToTransformed(value.selection.end))
+        // A jump (search, Ctrl+End, Undo) may land outside the shaped text.
+        // Manual scrolling must never chase a stationary selection.
+        LaunchedEffect(value.selection, focused, value.text) {
+            if (focused && paragraphs != null && viewport != null &&
+                full.offsetMapping.originalToTransformed(value.selection.end) !in viewport.start..viewport.end) {
+                val info = pageScroll.layoutInfo
+                val item = info.visibleItemsInfo.firstOrNull { it.key == note.id || it.key == "editor/" + note.id }
+                if (item != null) {
+                    val y = paragraphs.topOf(full.offsetMapping.originalToTransformed(value.selection.end))
+                    pageScroll.scrollBy((y + item.offset - info.viewportStartOffset).toFloat())
+                }
+            }
+        }
         val separator = taskBodyStart(value.text)
-        val top = result?.let {
+        val top = if (leading > 0) -controlsHeight else result?.let {
             val titleEnd = marked.offsetMapping.originalToTransformed(separator)
             it.getLineBottom(it.getLineForOffset(titleEnd)).roundToInt()
         } ?: lineHeight
@@ -440,24 +526,75 @@ internal fun LiveMarkdown(
         CompositionLocalProvider(androidx.compose.ui.platform.LocalTextToolbar provides clipboard) {
             BasicTextField(
                 value, ::next,
-                Modifier.fillMaxWidth().heightIn(min = height)
+                Modifier.fillMaxWidth()
+                    .padding(top = with(pixels) { leading.toDp() }, bottom = with(pixels) { trailing.toDp() })
+                    .heightIn(min = height)
                     .bringIntoViewRequester(reveal)
                     .focusRequester(focus)
                     .onFocusChanged { focused = it.isFocused }
                     .drawWithContent {
+                        val result = layout?.takeIf { it.layoutInput.text == marked.text }
+                        if (result != null) paintParagraphs(decorations, result, marked, colors, emPx)
                         drawContent()
-                        val result = layout
-                        if (result != null && result.layoutInput.text == marked.text) {
-                            for (grid in grids) grid.paint(this, colors, grid.top(result, view))
-                            for (preview in previews) preview.paint(this, preview.bounds(result, view), colors)
+                        if (result != null) {
+                            for (grid in visibleGrids) grid.paint(this, colors, grid.top(result, marked))
+                            for (preview in visiblePreviews) {
+                                val bounds = preview.bounds(result, marked)
+                                preview.paint(this, bounds, colors)
+                                if (value.selection.coversPreview(preview.source.start, preview.source.end)) {
+                                    drawRect(colors.primary.copy(alpha = .28f), bounds.topLeft, bounds.size)
+                                }
+                            }
                         }
                     }
                     .pointerInput(session, locked) {
+                        var lastClick = 0L
+                        var clicks = 0
+                        var lastPosition = androidx.compose.ui.geometry.Offset.Zero
                         awaitEachGesture {
                             val down = awaitFirstDown(pass = PointerEventPass.Initial)
                             val result = layout ?: return@awaitEachGesture
                             val text = result.layoutInput.text
                             if (text != latest.text) return@awaitEachGesture
+                            if (down.type == PointerType.Mouse && currentEvent.buttons.isPrimaryPressed) {
+                                val modifiers = currentEvent.keyboardModifiers
+                                val offset = result.getOffsetForPosition(down.position)
+                                val origin = latest.offsetMapping.transformedToOriginal(offset)
+                                if (!locked && (modifiers.isCtrlPressed || modifiers.isMetaPressed) &&
+                                    session.linkAt(origin) != null) {
+                                    down.consume()
+                                    focus.requestFocus()
+                                    update(field.document.value.copy(selection = TextRange(origin), composition = null))
+                                    return@awaitEachGesture
+                                }
+                                val repeat = down.uptimeMillis - lastClick <= viewConfiguration.doubleTapTimeoutMillis &&
+                                    (down.position - lastPosition).getDistance() < viewConfiguration.touchSlop
+                                clicks = if (repeat) clicks % 3 + 1 else 1
+                                lastClick = down.uptimeMillis
+                                lastPosition = down.position
+                                if (!locked && clicks > 1 && latestPreviews.none { it.bounds(result, latest).contains(down.position) } &&
+                                    currentGrids.none { it.hit(down.position, it.top(result, latest)) != null } &&
+                                    text.getStringAnnotations("task", offset, offset + 1).isEmpty() &&
+                                    text.getStringAnnotations("link", offset, offset + 1).isEmpty()) {
+                                    // Keep the press-time geometry when crossing hidden syntax.
+                                    val mapping = latest.offsetMapping
+                                    fun extend(to: Int) {
+                                        val range = session.selectRun(origin, to, clicks == 3)
+                                        update(range.field(field.document.value.text))
+                                    }
+                                    down.consume()
+                                    focus.requestFocus()
+                                    extend(origin)
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        val point = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        point.consume()
+                                        if (!point.pressed) break
+                                        extend(mapping.transformedToOriginal(result.getOffsetForPosition(point.position)))
+                                    }
+                                    return@awaitEachGesture
+                                }
+                            }
                             for (preview in latestPreviews) {
                                 val bounds = preview.bounds(result, latest)
                                 if (!bounds.contains(down.position)) continue
@@ -562,8 +699,8 @@ internal fun LiveMarkdown(
                                 val page = e.key == Key.PageDown || e.key == Key.PageUp
                                 val count = if (page) (pageScroll.layoutInfo.viewportSize.height / lineHeight - 1).coerceAtLeast(1) else 1
                                 val (to, goal) = marked.verticalTarget(result, head, session.verticalGoal(),
-                                    down, count, grids, previews)
-                                apply(session.verticalMove(to, goal, e.isShiftPressed))
+                                    down, count, visibleGrids, visiblePreviews)
+                                update(session.verticalMove(to, goal, e.isShiftPressed).field(value.text))
                                 return@onPreviewKeyEvent true
                             }
                             e.key == Key.Tab -> if (e.isShiftPressed) WritingKey.OUTDENT else WritingKey.INDENT
@@ -590,11 +727,11 @@ internal fun LiveMarkdown(
                             val item = info.visibleItemsInfo.firstOrNull {
                                 it.key == note.id || it.key == "editor/" + note.id
                             }
-                            if (item != null && item.offset < info.viewportStartOffset) {
-                                val row = old.first.getLineForVerticalPosition((info.viewportStartOffset - item.offset).toFloat())
+                            if (item != null && item.offset + leading < info.viewportStartOffset) {
+                                val row = old.first.getLineForVerticalPosition((info.viewportStartOffset - item.offset - leading).toFloat())
                                 val anchor = if (focused) value.selection.end else
                                     old.second.offsetMapping.transformedToOriginal(old.first.getLineStart(row))
-                                val delta = previewScrollDelta(old.first, old.second, measured, view, anchor)
+                                val delta = previewScrollDelta(old.first, old.second, measured, marked, anchor)
                                 if (delta != 0) pageScroll.dispatchRawDelta(delta.toFloat())
                             }
                         }
@@ -608,7 +745,7 @@ internal fun LiveMarkdown(
         if (value.text.isEmpty() && !focused) {
             Text(if (note.work) "Title" else "Start writing…", color = colors.onSurfaceVariant)
         }
-        if (controls != null) {
+        if (controls != null && leading == 0) {
             Box(Modifier.fillMaxWidth().offset { IntOffset(0, top) }.onSizeChanged { controlsHeight = it.height }) {
                 controls(offer) {
                     update(session.startNotes(field.document.value))
@@ -623,7 +760,8 @@ internal fun LiveMarkdown(
                 focus.requestFocus()
                 keyboard?.show()
             }
-            LinkPopup(library, status, note, request, cursor?.roundToIntRect() ?: IntRect.Zero, ::restore) { target ->
+            LinkPopup(library, status, note, request,
+                cursor?.translate(0f, leading.toFloat())?.roundToIntRect() ?: IntRect.Zero, ::restore) { target ->
                 val linked = session.command(WritingKey.LINK, false, request.start, target.id, request.source)
                 if (linked != null) {
                     titles = titles + (target.id to target)

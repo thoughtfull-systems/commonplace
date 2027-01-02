@@ -62,9 +62,10 @@ pub struct WritingSession(
     Mutex<Editor>,
     Mutex<HashMap<ListTable, Vec<WritingCell>>>,
     Arc<()>,
+    Mutex<Option<(String, WritingView)>>,
 );
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "mobile", derive(uniffi::Record))]
 pub struct WritingStyle {
     pub start: i32,
@@ -73,7 +74,7 @@ pub struct WritingStyle {
 }
 
 /// Hidden syntax, live link labels and list markers all replace ranges of source.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "mobile", derive(uniffi::Record))]
 pub struct Substitution {
     pub start: i32,
@@ -91,6 +92,7 @@ pub struct WritingIndent {
     pub prefix_end: i32,
     pub padding: i32,
     pub depth: i32,
+    pub shaded: bool,
 }
 
 /// A path starts with row and column. Each nested level adds the index of the
@@ -117,7 +119,7 @@ pub struct WritingTable {
 
 /// A rendered slot is keyed by content, but its tap target always belongs to
 /// the current UTF-16 source. The two keys can differ during an edit.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "mobile", derive(uniffi::Record))]
 pub struct WritingDrawing {
     pub start: i32,
@@ -208,6 +210,9 @@ impl Offsets {
 
 fn byte(text: &str, at: i32) -> usize {
     let mut left = at.max(0) as usize;
+    if text.is_ascii() {
+        return left.min(text.len());
+    }
     for (index, ch) in text.char_indices() {
         if left < ch.len_utf16() {
             return index;
@@ -217,14 +222,40 @@ fn byte(text: &str, at: i32) -> usize {
     text.len()
 }
 
+#[cfg_attr(feature = "mobile", derive(uniffi::Record))]
+pub struct WritingSelection {
+    pub anchor: i32,
+    pub head: i32,
+}
+
+fn positions(editor: &Editor) -> WritingSelection {
+    let selection = editor.selection();
+    let units = |at| {
+        let prefix = &editor.text()[..at];
+        if prefix.is_ascii() {
+            at as i32
+        } else {
+            prefix.encode_utf16().count() as i32
+        }
+    };
+    let anchor = units(selection.anchor);
+    WritingSelection {
+        anchor,
+        head: if selection.is_empty() {
+            anchor
+        } else {
+            units(selection.head)
+        },
+    }
+}
+
 fn result(editor: &Editor, picker: Option<Range<usize>>) -> WritingResult {
     let source = editor.text();
-    let selection = editor.selection();
-    let units = |at| source[..at].encode_utf16().count() as i32;
+    let selection = positions(editor);
     WritingResult {
         source: source.to_owned(),
-        anchor: units(selection.anchor),
-        head: units(selection.head),
+        anchor: selection.anchor,
+        head: selection.head,
         picker: picker.map(|r| source[r].to_owned()),
     }
 }
@@ -362,6 +393,7 @@ impl WritingSession {
             Mutex::new(Editor::new(Body::detached(&source))),
             Mutex::default(),
             Arc::new(()),
+            Mutex::default(),
         )
     }
 
@@ -482,10 +514,66 @@ impl WritingSession {
         true
     }
 
-    pub fn show(&self, anchor: i32, head: i32, focused: bool) -> WritingView {
+    /// Synchronize even when the displayed runs can be reused: the next typing,
+    /// drag or undo command still needs the directed selection. Compare against
+    /// the last *displayed* range, not the session's already advanced caret.
+    pub fn reuse_view(&self, previous_a: i32, previous_h: i32, anchor: i32, head: i32) -> bool {
         let mut editor = self.0.lock().unwrap();
+        let selection = |a, h| {
+            let anchor = byte(editor.text(), a);
+            Selection {
+                anchor,
+                head: if a == h {
+                    anchor
+                } else {
+                    byte(editor.text(), h)
+                },
+            }
+        };
+        let before = selection(previous_a, previous_h).range();
+        let after = selection(anchor, head);
+        if editor.selection() != after {
+            editor.select(after.anchor, after.head);
+        }
+        editor.reveal_changes(&before, &after.range()).is_none()
+    }
+
+    pub fn show(&self, anchor: i32, head: i32, focused: bool) -> WritingView {
+        self.project(&mut self.0.lock().unwrap(), anchor, head, focused)
+    }
+
+    /// Compare actual parsed runs, including markup changes a long way from
+    /// the edit. Ordinary typing can reuse the phone's styled paragraphs
+    /// without serializing every span and replacement through UniFFI.
+    pub fn refresh_view(
+        &self,
+        anchor: i32,
+        head: i32,
+        focused: bool,
+        reset: bool,
+    ) -> WritingRefresh {
+        let mut editor = self.0.lock().unwrap();
+        let view = self.project(&mut editor, anchor, head, focused);
+        let text = editor.text();
+        let mut saved = self.3.lock().unwrap();
+        let mut splice = None;
+        if !reset && let Some((previous, old)) = saved.as_ref() {
+            splice = literal_edit(previous, text).filter(|edit| old.rebases(&view, edit));
+        }
+        let full = splice.is_none().then(|| view.clone());
+        *saved = Some((text.to_owned(), view));
+        WritingRefresh { full, splice }
+    }
+}
+
+impl WritingSession {
+    fn project(&self, editor: &mut Editor, anchor: i32, head: i32, focused: bool) -> WritingView {
         let a = byte(editor.text(), anchor);
-        let h = byte(editor.text(), head);
+        let h = if anchor == head {
+            a
+        } else {
+            byte(editor.text(), head)
+        };
         if editor.selection() != (Selection { anchor: a, head: h }) {
             editor.select(a, h);
         }
@@ -542,9 +630,9 @@ impl WritingSession {
             };
             changes.push(units.replacement(marker.range, mark.to_owned(), task));
         }
-        for range in view.shaded {
+        for range in &view.shaded {
             styles.push(units.style(Styled {
-                range,
+                range: range.clone(),
                 look: Look::Code,
             }));
         }
@@ -563,8 +651,15 @@ impl WritingSession {
                 prefix_end: units.0[start],
                 padding: 0,
                 depth: 0,
+                shaded: false,
             }
         };
+        for line in view.shaded {
+            lines
+                .entry(line.start)
+                .or_insert_with(|| indent(line.start))
+                .shaded = true;
+        }
         for (line, columns) in view.pads {
             lines
                 .entry(line.start)
@@ -658,7 +753,7 @@ impl WritingSession {
                                 &markup::parse(source),
                                 header,
                                 alignment,
-                                &editor,
+                                editor,
                             );
                         }
                     }
@@ -686,7 +781,10 @@ impl WritingSession {
             indents: lines.into_values().collect(),
         }
     }
+}
 
+#[cfg_attr(feature = "mobile", uniffi::export)]
+impl WritingSession {
     pub fn link_at(&self, at: i32) -> Option<String> {
         let editor = self.0.lock().unwrap();
         let text = editor.text();
@@ -702,7 +800,11 @@ impl WritingSession {
     pub fn input(&self, from: i32, to: i32, typed: String, structural: bool) -> WritingResult {
         let mut e = self.0.lock().unwrap();
         let start = byte(e.text(), from);
-        let end = byte(e.text(), to);
+        let end = if from == to {
+            start
+        } else {
+            byte(e.text(), to)
+        };
         if end < start {
             return result(&e, None);
         }
@@ -724,6 +826,23 @@ impl WritingSession {
         result(&e, picker)
     }
 
+    /// Extend a double/triple-click from the original word or line, even
+    /// after reversing direction. The editable text uses UTF-16 on Android.
+    pub fn select_run(&self, origin: i32, to: i32, line: bool) -> WritingSelection {
+        let mut editor = self.0.lock().unwrap();
+        let at = byte(editor.text(), origin);
+        let head = byte(editor.text(), to);
+        let showing = editor.selection().range();
+        let (range, unit) = if line {
+            (editor.line_at(at), Unit::Line)
+        } else {
+            (editor.word_at(at), Unit::Word)
+        };
+        editor.select_by_unit(range, head, unit);
+        editor.take_in_syntax(&showing);
+        positions(&editor)
+    }
+
     /// Compose sends source offsets for touch handles. Use the selection
     /// that produced the current display to include hidden closing syntax,
     /// just as a mouse drag in the GTK editor does.
@@ -743,11 +862,18 @@ impl WritingSession {
         self.0.lock().unwrap().goal()
     }
 
-    pub fn vertical_move(&self, at: i32, goal: f64, extend: bool) -> WritingResult {
+    pub fn vertical_move(&self, at: i32, goal: f64, extend: bool) -> WritingSelection {
         let mut editor = self.0.lock().unwrap();
         let offset = byte(editor.text(), at);
         editor.move_vertically(offset, goal, extend);
-        result(&editor, None)
+        positions(&editor)
+    }
+
+    /// Hardware navigation only changes two UTF-16 positions. Returning a
+    /// whole draft here copies it through UniFFI for every repeated key.
+    pub fn navigate(&self, key: WritingKey, extend: bool) -> Option<WritingSelection> {
+        let mut editor = self.0.lock().unwrap();
+        move_caret(&mut editor, key, extend).then(|| positions(&editor))
     }
 
     pub fn command(
@@ -790,19 +916,7 @@ impl WritingSession {
             | WritingKey::WordLeft
             | WritingKey::WordRight
             | WritingKey::Start
-            | WritingKey::End => {
-                let direction = match key {
-                    WritingKey::Left | WritingKey::WordLeft | WritingKey::Start => Direction::Back,
-                    _ => Direction::Forward,
-                };
-                let unit = match key {
-                    WritingKey::Start | WritingKey::End => Unit::Text,
-                    WritingKey::WordLeft | WritingKey::WordRight => Unit::Word,
-                    _ => Unit::Grapheme,
-                };
-                e.move_by(unit, direction, extend);
-                true
-            }
+            | WritingKey::End => move_caret(&mut e, key, extend),
             WritingKey::DeleteWordLeft | WritingKey::DeleteWordRight => {
                 let direction = if matches!(key, WritingKey::DeleteWordLeft) {
                     Direction::Back
@@ -829,9 +943,160 @@ impl WritingSession {
     }
 }
 
+#[cfg_attr(feature = "mobile", derive(uniffi::Record))]
+pub struct WritingRefresh {
+    pub full: Option<WritingView>,
+    pub splice: Option<LiteralEdit>,
+}
+
+#[cfg_attr(feature = "mobile", derive(uniffi::Record))]
+pub struct LiteralEdit {
+    pub start: i32,
+    pub old_end: i32,
+    pub new_end: i32,
+}
+
+fn literal_edit(before: &str, after: &str) -> Option<LiteralEdit> {
+    let prefix = before
+        .bytes()
+        .zip(after.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    if prefix == before.len() && prefix == after.len() {
+        return None;
+    }
+    let start = before.floor_char_boundary(prefix);
+    let tail = before[start..]
+        .bytes()
+        .rev()
+        .zip(after[start..].bytes().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let old_end = before.ceil_char_boundary(before.len() - tail);
+    let new_end = after.len() - (before.len() - old_end);
+    let units = before[..start].encode_utf16().count() as i32;
+    Some(LiteralEdit {
+        start: units,
+        old_end: units + before[start..old_end].encode_utf16().count() as i32,
+        new_end: units + after[start..new_end].encode_utf16().count() as i32,
+    })
+}
+
+impl WritingView {
+    fn rebases(&self, newer: &Self, edit: &LiteralEdit) -> bool {
+        // Slots, hanging indents and link/checkbox hits carry extra source
+        // coordinates. Rebuild them whenever the document changes.
+        let simple =
+            |v: &Self| v.drawings.is_empty() && v.tables.is_empty() && v.indents.is_empty();
+        let shifted = |a: i32, b: i32, c: i32, d: i32| {
+            if b <= edit.start {
+                a == c && b == d
+            } else {
+                a >= edit.old_end && c - a == edit.new_end - edit.old_end && d - b == c - a
+            }
+        };
+        simple(self)
+            && simple(newer)
+            && self.styles.len() == newer.styles.len()
+            && self.changes.len() == newer.changes.len()
+            && self.styles.iter().zip(&newer.styles).all(|(a, b)| {
+                a.look != Look::Link && a.look == b.look && shifted(a.start, a.end, b.start, b.end)
+            })
+            && self.changes.iter().zip(&newer.changes).all(|(a, b)| {
+                !a.task
+                    && !b.task
+                    && a.label == b.label
+                    && a.styles == b.styles
+                    && shifted(a.start, a.end, b.start, b.end)
+            })
+    }
+}
+
+fn move_caret(editor: &mut Editor, key: WritingKey, extend: bool) -> bool {
+    let (unit, direction) = match key {
+        WritingKey::Left => (Unit::Grapheme, Direction::Back),
+        WritingKey::Right => (Unit::Grapheme, Direction::Forward),
+        WritingKey::WordLeft => (Unit::Word, Direction::Back),
+        WritingKey::WordRight => (Unit::Word, Direction::Forward),
+        WritingKey::Start => (Unit::Text, Direction::Back),
+        WritingKey::End => (Unit::Text, Direction::Forward),
+        _ => return false,
+    };
+    editor.move_by(unit, direction, extend);
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn caret_motion_reuses_runs_until_it_exposes_syntax() {
+        let source = "🧭 first words **strong** then $x$\n- [ ] tail";
+        let session = WritingSession::new(source.into());
+        session.show(3, 3, true);
+        let moved = session.navigate(WritingKey::Right, true).unwrap();
+        assert_eq!((moved.anchor, moved.head), (3, 4));
+        assert!(session.reuse_view(3, 3, 3, 4));
+        assert!(session.reuse_view(3, 4, 8, 3));
+        assert_eq!(
+            session.input(3, 8, "last".into(), true).source,
+            source.replace("first", "last")
+        );
+
+        let session = WritingSession::new(source.into());
+        for (a, b) in [
+            (4, 6),
+            (7, 16),
+            (16, 21),
+            (21, 26),
+            (31, 32),
+            (36, 38),
+            (44, 4),
+        ] {
+            let before = session.show(a, a, true);
+            let reuse = session.reuse_view(a, a, b, b);
+            let after = session.show(b, b, true);
+            if reuse {
+                assert_eq!(before.changes, after.changes);
+                assert_eq!(before.drawings, after.drawings);
+            }
+            if a == 7 || a == 21 {
+                assert!(!reuse);
+            }
+        }
+    }
+
+    #[test]
+    fn typing_rebases_literal_runs_but_rechecks_distant_markdown() {
+        let e = WritingSession::new("one **thing**\n\nother".into());
+        assert!(e.refresh_view(1, 1, true, true).full.is_some());
+        let typed = e.input(1, 1, "🪴".into(), true);
+        let patch = e
+            .refresh_view(typed.head, typed.head, true, false)
+            .splice
+            .unwrap();
+        assert_eq!((patch.start, patch.old_end, patch.new_end), (1, 1, 3));
+        let changed = e.input(0, 0, "~~~\n".into(), false);
+        assert!(
+            e.refresh_view(changed.head, changed.head, true, false)
+                .full
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn dragging_by_whole_words_or_lines_keeps_the_origin_when_reversed() {
+        let e = WritingSession::new("our 🌱\none two three\nlast".to_owned());
+        let word = e.select_run(11, 11, false);
+        assert_eq!((word.anchor, word.head), (11, 14));
+        let back = e.select_run(11, 7, false);
+        assert_eq!((back.anchor, back.head), (14, 7));
+        let line = e.select_run(11, 11, true);
+        assert_eq!((line.anchor, line.head), (7, 21));
+        let both = e.select_run(11, 0, true);
+        assert_eq!((both.anchor, both.head), (21, 0));
+    }
 
     #[test]
     fn touch_handles_include_hidden_syntax_in_both_directions() {
