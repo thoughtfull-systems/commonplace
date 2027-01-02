@@ -25,12 +25,12 @@ import java.time.format.DateTimeParseException
 
 @Composable
 private fun WorkMenu(
-    name: String, label: String, body: @Composable ColumnScope.(dismiss: () -> Unit) -> Unit,
+    name: String, label: String, enabled: Boolean, body: @Composable ColumnScope.(dismiss: () -> Unit) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box {
         FilledTonalButton(
-            onClick = { expanded = true },
+            onClick = { expanded = true }, enabled = enabled,
             modifier = Modifier.heightIn(min = 44.dp).widthIn(max = 225.dp)
                 .semantics { contentDescription = "$name · $label" },
             shape = MaterialTheme.shapes.medium,
@@ -46,7 +46,7 @@ private fun WorkMenu(
 
 @Composable
 private fun WorkDate(
-    label: String, own: String?, inherited: String?, change: (String?) -> Unit,
+    label: String, own: String?, inherited: String?, project: Note?, enabled: Boolean, change: (String?) -> Unit,
 ) {
     val context = LocalContext.current
     val date = own ?: inherited
@@ -56,8 +56,8 @@ private fun WorkDate(
         else -> label
     }
     val name = if (label == "Plan") "Scheduled" else label
-    val hint = if (own == null && inherited != null) " · Inherited" else ""
-    WorkMenu("$name date$hint", display) { dismiss ->
+    val hint = if (own == null && inherited != null && project != null) " · Inherited from " + project.displayTitle else ""
+    WorkMenu("$name date$hint", display, enabled) { dismiss ->
         fun set(day: LocalDate?) {
             dismiss()
             change(day?.toString())
@@ -75,7 +75,8 @@ private fun WorkDate(
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { submit() }))
         DropdownMenuItem(text = { Text("Choose date…") }, onClick = {
-            val day = date?.let(LocalDate::parse) ?: LocalDate.now()
+            val day = runCatching { LocalDate.parse(text.trim()) }.getOrNull()
+                ?: date?.let(LocalDate::parse) ?: LocalDate.now()
             DatePickerDialog(context, { _, y, m, d -> set(LocalDate.of(y, m + 1, d)) },
                 day.year, day.monthValue - 1, day.dayOfMonth).show()
         })
@@ -86,10 +87,90 @@ private fun WorkDate(
     }
 }
 
+internal fun Note.workStatus(): String = when {
+    skipped -> "Skipped"
+    status != "active" -> status.caption()
+    waiting != null -> "Waiting for " + waiting
+    blocker != null -> "Waiting for task"
+    else -> "Active"
+}
+
+internal fun statusFields(status: String = "active", waiting: String? = null, blocker: String? = null) =
+    listOf("status" to status, "waiting-for" to waiting, "blocked-by" to blocker)
+
+@Composable
+private fun StatusMenu(
+    library: Library, status: Status, note: Note, blocker: Note?, enabled: Boolean,
+    edit: (List<Pair<String, Any?>>) -> Unit,
+) {
+    WorkMenu("Status", note.workStatus(), enabled) { dismiss ->
+        for (name in listOf("active", "someday", "maybe")) {
+            DropdownMenuItem(text = { Text(name.caption()) }, enabled = enabled,
+                onClick = { dismiss(); edit(statusFields(name)) })
+        }
+        var reason by remember(note.waiting) { mutableStateOf(note.waiting.orEmpty()) }
+        fun submit() {
+            if (enabled && reason.isNotBlank()) {
+                dismiss()
+                edit(statusFields(waiting = reason.trim()))
+            }
+        }
+        OutlinedTextField(reason, { reason = it }, Modifier.padding(horizontal = 12.dp),
+            singleLine = true, label = { Text("Waiting for…") },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { submit() }),
+            trailingIcon = { TextButton(enabled = enabled && reason.isNotBlank(), onClick = ::submit) { Text("Set") } })
+        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+        WorkTarget(library, status, note, blocker, "task", enabled) { prerequisite ->
+            dismiss()
+            edit(statusFields(blocker = prerequisite))
+        }
+    }
+}
+
+// Selecting a search result stages it. Only the explicit action changes the note.
+@Composable
+private fun WorkTarget(
+    library: Library, status: Status, note: Note, current: Note?, kind: String, enabled: Boolean,
+    apply: (String?) -> Unit,
+) {
+    val moving = kind == "project"
+    val initial = if (moving) note.project else note.blocker
+    var selected by remember(initial) { mutableStateOf(initial) }
+    var target by remember(initial) { mutableStateOf<Note?>(null) }
+    var searching by remember { mutableStateOf(false) }
+    val prompt = if (moving) "Search projects" else "Search tasks"
+    val choice = target ?: current
+    val caption = when {
+        selected == null -> if (moving) "Standalone" else "Prerequisite"
+        choice == null -> "Unavailable on this device"
+        else -> choice.displayTitle + "  ·  " + status.spaceName(choice.space)
+    }
+    Column(Modifier.width(290.dp).padding(horizontal = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(caption, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (selected != null) TextButton(onClick = { selected = null }) { Text("Clear") }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            TextButton(onClick = { searching = true }) { Text(prompt) }
+            Button(enabled = enabled && (moving || selected != null), onClick = { apply(selected) }) {
+                Text(if (moving) "Move" else "Wait for task")
+            }
+        }
+    }
+    if (searching) NotePicker(library, status, prompt, note.id, kind, if (moving) note.space else null,
+        cancel = { searching = false }, eligible = { !moving || !it.archived }) {
+        target = it
+        selected = it.id
+        searching = false
+    }
+}
+
 @Composable
 internal fun WorkControls(
-    note: Note, project: Note?, inline: Boolean, enabled: Boolean, hint: Boolean, start: () -> Unit,
-    toggle: () -> Unit, edit: (String, Any?) -> Unit, details: () -> Unit, move: () -> Unit,
+    library: Library, status: Status, note: Note, project: Note?, blocker: Note?,
+    inline: Boolean, enabled: Boolean, hint: Boolean, start: () -> Unit,
+    toggle: () -> Unit, edit: (List<Pair<String, Any?>>) -> Unit, details: () -> Unit,
     parent: () -> Unit, recurrence: (() -> Unit)?, expand: () -> Unit, close: () -> Unit,
 ) {
     Column(Modifier.fillMaxWidth()) {
@@ -100,31 +181,31 @@ internal fun WorkControls(
             Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (!note.archived) {
-                    WorkDate("Plan", note.scheduled, project?.scheduled) { edit("scheduled-on", it) }
-                    WorkDate("Due", note.due, project?.due) { edit("due-on", it) }
-                }
-                val status = when {
-                    note.skipped -> "Skipped"
-                    note.waiting != null -> "Waiting for " + note.waiting
-                    note.blocker != null -> "Waiting for task"
-                    else -> note.status.caption()
-                }
-                WorkMenu("Status", status) { dismiss ->
-                    for (name in listOf("active", "someday", "maybe")) {
-                        DropdownMenuItem(text = { Text(name.caption()) }, enabled = enabled,
-                            onClick = { dismiss(); edit("status", name) })
+                    WorkDate("Plan", note.scheduled, project?.scheduled, project, enabled) {
+                        edit(listOf("scheduled-on" to it))
                     }
-                    DropdownMenuItem(text = { Text("Waiting and prerequisites…") },
-                        enabled = enabled, onClick = { dismiss(); details() })
+                    WorkDate("Due", note.due, project?.due, project, enabled) {
+                        edit(listOf("due-on" to it))
+                    }
                 }
-                if (!inline && note.kind == "task" && note.series == null) {
-                    WorkMenu("Project", project?.displayTitle ?: "No project") { dismiss ->
-                        if (project != null) DropdownMenuItem(text = { Text("Open " + project.displayTitle) },
-                            onClick = { dismiss(); parent() })
-                        DropdownMenuItem(text = { Text("Move to project…") }, enabled = enabled,
-                            onClick = { dismiss(); move() })
-                        if (note.project != null) DropdownMenuItem(text = { Text("Standalone task") },
-                            enabled = enabled, onClick = { dismiss(); edit("project", null) })
+                StatusMenu(library, status, note, blocker, enabled, edit)
+                if (note.project != null && !inline) {
+                    IconButton(enabled = enabled, onClick = parent,
+                        modifier = Modifier.semantics { contentDescription = "Open parent · " + (project?.displayTitle ?: "Project") }) {
+                        Text("↑", style = MaterialTheme.typography.titleLarge)
+                    }
+                }
+                if (note.kind == "task" && note.series == null) {
+                    WorkMenu("Project", if (inline) "Move…" else project?.displayTitle ?: "No project", enabled) { dismiss ->
+                        WorkTarget(library, status, note, project, "project", enabled) {
+                            dismiss()
+                            edit(listOf("project" to it))
+                        }
+                    }
+                }
+                recurrence?.let { run ->
+                    TextButton(enabled = enabled, onClick = run) {
+                        Text(if (note.series != null) "Recurring task" else "New recurring task…")
                     }
                 }
             }
@@ -141,14 +222,6 @@ internal fun WorkControls(
                 }
                 DropdownMenu(menu, { menu = false }) {
                     DropdownMenuItem(text = { Text("Details") }, onClick = { menu = false; details() })
-                    recurrence?.let { run ->
-                        DropdownMenuItem(text = { Text(if (note.series != null) "Recurring task" else "New recurring task…") },
-                            onClick = { menu = false; run() })
-                    }
-                    if (inline && note.series == null) {
-                        DropdownMenuItem(text = { Text("Move to project…") }, onClick = { menu = false; move() })
-                        DropdownMenuItem(text = { Text("Standalone task") }, onClick = { menu = false; edit("project", null) })
-                    }
                     if (inline) DropdownMenuItem(text = { Text("Open task") }, onClick = { menu = false; expand() })
                 }
             }
@@ -241,5 +314,5 @@ internal fun TitleField(text: TextFieldValue, changed: (TextFieldValue) -> Unit,
         trailingIcon = { TextButton(onClick = { entered = false; cancel() }) { Text("Cancel") } })
 }
 
-internal fun visibleProjectTasks(notes: List<Note>, showCompleted: Boolean): List<Note> =
-    if (showCompleted) notes else notes.filterNot { it.completed }
+internal fun visibleProjectTasks(notes: List<Note>, showCompleted: Boolean, pinned: String? = null): List<Note> =
+    if (showCompleted) notes else notes.filterNot { it.completed && it.id != pinned }

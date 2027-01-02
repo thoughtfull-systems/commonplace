@@ -22,19 +22,21 @@ import java.nio.file.Files
 class EditorInteractionTest {
     @get:Rule val ui = createComposeRule()
 
+    private val syncs = mutableStateOf(0L)
     private val activeProject = mutableStateOf<String?>(null)
 
-    private fun withProject(test: suspend (Library, Note) -> Unit) = runBlocking {
+    private fun withProject(taskBody: String? = null, test: suspend (Library, Note) -> Unit) = runBlocking {
         val cache = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
         val folder = Files.createTempDirectory(cache.toPath(), "editor-").toFile()
         try {
             Library(folder).use { library ->
                 val project = library.create("project", "Kitchen garden")
+                if (taskBody != null) library.create("task", taskBody, project = project.id)
                 val status = library.status()
                 val drafts = mutableMapOf<String, String>()
                 ui.setContent {
                     val id = activeProject.value ?: project.id
-                    key(id) { Column { Editor(library, id, status, drafts, {}, {}, chat = {}) } }
+                    key(id) { Column { Editor(library, id, status.copy(generation = status.generation + syncs.value), drafts, {}, {}, chat = {}) } }
                 }
                 await(hasText("Add project notes…"))
                 test(library, project)
@@ -117,6 +119,133 @@ class EditorInteractionTest {
         await(hasText("Community draft")).assertIsNotFocused()
         assertTrue(library.list(project = first.id).isEmpty())
         assertTrue(library.list(project = other.id).isEmpty())
+    }
+
+    @Test fun statusMenuSwitchesBetweenWaitingTextAPrerequisiteAndAnActiveList() = withProject { library, project ->
+        val prerequisite = library.create("task", "Check soil moisture")
+        fun status(value: String) = await(hasContentDescription("Status · $value")).performScrollTo().performClick()
+        status("Active")
+        await(hasText("Someday")).performClick()
+        status("Someday")
+        val reason = await(hasText("Waiting for…") and hasSetTextAction())
+        reason.performTextInput("  Rain  ")
+        reason.performImeAction()
+        status("Waiting for Rain")
+        assertEquals("Rain", library.get(project.id).waiting)
+        await(hasText("Wait for task")).assertIsNotEnabled()
+        button("Search tasks")
+        await(hasSetTextAction() and hasText("Search by title or text")).performTextInput("moisture")
+        await(hasText("Check soil moisture")).performClick()
+        assertNull(library.get(project.id).blocker)
+        button("Wait for task")
+        status("Waiting for task")
+        val blocked = library.get(project.id)
+        assertEquals(prerequisite.id, blocked.blocker)
+        assertNull(blocked.waiting)
+        await(hasText("Active") and hasClickAction()).performClick()
+        await(hasContentDescription("Status · Active"))
+        assertNull(library.get(project.id).blocker)
+    }
+
+    @Test fun inlineMoveFlushesNotesAndClosesTheOldDrawer() = withProject("Plant garlic") { library, project ->
+        val destination = library.create("project", "Winter garden")
+        val other = library.create("project", "Winter archive")
+        library.update(other.id, "archived" to true)
+        val task = library.list(project = project.id).single()
+        button("Plant garlic")
+        button("Add task notes…")
+        await(hasSetTextAction() and hasText("Plant garlic", substring = true)).performTextInput("Plant in autumn.")
+        await(hasContentDescription("Project · Move…")).performScrollTo().performClick()
+        button("Search projects")
+        await(hasText("Winter garden"))
+        ui.onNodeWithText("Winter archive").assertDoesNotExist()
+        ui.onNodeWithText("Winter garden").performClick()
+        assertEquals(project.id, library.get(task.id).project)
+        button("Move")
+        ui.waitUntil(8000) { runBlocking { library.get(task.id).project == destination.id } }
+        await(hasText("Add a task"))
+        ui.onNodeWithContentDescription("Close task editor").assertDoesNotExist()
+        assertEquals("Plant garlic\nPlant in autumn.", library.get(task.id).body)
+        assertEquals(project.body, library.get(project.id).body)
+    }
+
+    @Test fun aConflictingProjectCanKeepEditingThenDiscardAndResumeSaving() = withProject { library, project ->
+        button("Add project notes…")
+        val editor = await(hasSetTextAction() and hasText(project.body, substring = true))
+        library.edit(project.id, "Peer version", project.version)
+        editor.performTextInput("Local draft")
+        await(hasText("Recover")).performClick()
+        await(hasText("Keep editing")).performClick()
+        editor.assertTextContains("Local draft", substring = true)
+        assertEquals("Peer version", library.get(project.id).body)
+        await(hasText("Retry")).performClick()
+        await(hasText("Recover")).performClick()
+        await(hasText("Discard edits")).performClick()
+        val reloaded = await(hasSetTextAction() and hasText("Peer version"))
+        reloaded.performTextReplacement("After reload")
+        ui.waitUntil(8000) { runBlocking { library.get(project.id).body == "After reload" } }
+        assertTrue(library.list(view = "inbox").isEmpty())
+    }
+
+    @Test fun aConflictingInlineTaskCopiesOnlyItsOwnDraftAndReloadsInPlace() = withProject("Order seeds") { library, project ->
+        val task = library.list(project = project.id).single()
+        val quick = await(hasSetTextAction() and hasImeAction(ImeAction.Next))
+        quick.performTextInput("Keep typing")
+        button("Order seeds")
+        button("Add task notes…")
+        val editor = await(hasSetTextAction() and hasText("Order seeds", substring = true))
+        library.edit(task.id, "Peer title\nPeer notes", task.version)
+        editor.performTextInput("Compare varieties.")
+        await(hasText("Unsaved task"))
+        // The project may still be edited while its task is in conflict.
+        val parent = await(hasSetTextAction() and hasText(project.body, substring = true))
+        parent.performTextReplacement("Project draft")
+        await(hasText("Recover")).performClick()
+        await(hasText("Save copy")).performClick()
+        await(hasSetTextAction() and hasText("Peer title", substring = true))
+        quick.assertTextContains("Keep typing")
+        assertEquals("Order seeds\nCompare varieties.", library.list(view = "inbox").single().body)
+        assertEquals("Peer title\nPeer notes", library.get(task.id).body)
+        ui.waitUntil(8000) { runBlocking { library.get(project.id).body == "Project draft" } }
+    }
+
+    @Test fun movingATaskDuringSyncKeepsTheConflictingEditorUntilRecovery() = withProject("Plant peas") { library, project ->
+        val task = library.list(project = project.id).single()
+        val next = library.create("project", "West bed")
+        button(task.title)
+        button("Add task notes…")
+        val editor = await(hasSetTextAction() and hasText(task.title, substring = true))
+        library.edit(task.id, "Moved task\nPeer notes", task.version)
+        editor.performTextInput("Local notes")
+        await(hasText("Unsaved task"))
+        library.update(task.id, "project" to next.id)
+        ui.runOnIdle { syncs.value++ }
+        ui.waitUntil(8000) { ui.onAllNodes(hasText("0 of 1")).fetchSemanticsNodes().isEmpty() }
+        editor.assertTextContains("Local notes", substring = true)
+        await(hasText("Recover")).performClick()
+        await(hasText("Save copy")).performClick()
+        await(hasText("Add a task"))
+        ui.onNodeWithContentDescription("Close task editor").assertDoesNotExist()
+        assertEquals("Plant peas\nLocal notes", library.list(view = "inbox").single().body)
+        assertEquals("Moved task\nPeer notes", library.get(task.id).body)
+        assertEquals(next.id, library.get(task.id).project)
+    }
+
+    @Test fun aConflictingRenameKeepsTheTypedTitleAndCopiesTheNotes() = withProject("Buy seeds\nBring a list.") { library, project ->
+        val task = library.list(project = project.id).single()
+        await(hasContentDescription("Task actions")).performScrollTo().performClick()
+        await(hasText("Rename")).performClick()
+        val title = await(hasSetTextAction() and hasImeAction(ImeAction.Done))
+        library.edit(task.id, "Peer title\nUpdated list.", task.version)
+        title.performTextReplacement("Buy bulbs")
+        title.performImeAction()
+        await(hasText("Unsaved task"))
+        title.assertTextContains("Buy bulbs")
+        await(hasText("Recover")).performClick()
+        await(hasText("Save copy")).performClick()
+        await(hasText("Peer title") and hasClickAction())
+        assertEquals("Buy bulbs\nUpdated list.", library.list(view = "inbox").single().body)
+        assertEquals("Peer title\nUpdated list.", library.get(task.id).body)
     }
 
     @Test fun scheduledDatesAreInheritedAndInvalidDueDatesStayInTheMenu() = withProject { library, project ->

@@ -91,6 +91,7 @@ class WorkEditorTest {
             val completed = library.update(task.id, "completed" to true)
             assertTrue(visibleProjectTasks(listOf(completed), false).isEmpty())
             assertEquals(listOf(completed), visibleProjectTasks(listOf(completed), true))
+            assertEquals(listOf(completed), visibleProjectTasks(listOf(completed), false, task.id))
         }
     }
 
@@ -118,6 +119,24 @@ class WorkEditorTest {
         assertThrows(IllegalArgumentException::class.java) { renamedBody("A", "A", "  ") }
     }
 
+    @Test fun syncedTextMatchingTheDraftAdvancesItsVersionWithoutResettingUndo() = runBlocking {
+        Library(data.newFolder()).use { library ->
+            val note = library.create("memo", "First")
+            val draft = EditorDraft(MemoDraft()).apply { receive(note, false) }
+            draft.value = TextFieldValue("Same edit", TextRange(6, 2))
+            val peer = library.edit(note.id, draft.value.text, note.version)
+            val revision = draft.revision
+            draft.receive(peer, false)
+            assertFalse(draft.dirty)
+            assertEquals(TextRange(6, 2), draft.value.selection)
+            assertEquals(revision, draft.revision)
+            assertEquals(peer.version, draft.version)
+            draft.value = TextFieldValue("Next edit")
+            draft.flush(library)
+            assertEquals("Next edit", library.get(note.id).body)
+        }
+    }
+
     @Test fun aSyncedEditCannotReplaceADirtyInlineDraft() = runBlocking {
         Library(data.newFolder()).use { library ->
             val task = library.create("task", "Buy seeds")
@@ -131,6 +150,80 @@ class WorkEditorTest {
             assertEquals("Buy seeds\nCheck prices", child.value.text)
             assertEquals(TextRange(12), child.value.selection)
             assertEquals(remote.body, library.get(task.id).body)
+        }
+    }
+
+    @Test fun waitingAndPrerequisitesReplaceEachOtherInOneEdit() = runBlocking {
+        Library(data.newFolder()).use { library ->
+            val task = library.create("task", "Sow seeds")
+            val first = library.create("task", "Prepare beds")
+            suspend fun change(fields: List<Pair<String, Any?>>): Note =
+                library.update(task.id, *fields.toTypedArray())
+
+            val paused = change(statusFields("someday"))
+            assertEquals("Someday", paused.workStatus())
+            val waiting = change(statusFields(waiting = "Rain"))
+            assertEquals("active", waiting.status)
+            assertEquals("Waiting for Rain", waiting.workStatus())
+            assertEquals("Maybe", waiting.copy(status = "maybe").workStatus())
+            val blocked = change(statusFields(blocker = first.id))
+            assertNull(blocked.waiting)
+            assertEquals(first.id, blocked.blocker)
+            assertEquals("Waiting for task", blocked.workStatus())
+            assertTrue(runCatching { library.update(first.id, *statusFields(blocker = task.id).toTypedArray()) }.isFailure)
+            assertNull(library.get(first.id).blocker)
+            val ready = change(statusFields())
+            assertNull(ready.blocker)
+            assertNull(ready.waiting)
+            assertEquals("Active", ready.workStatus())
+        }
+    }
+
+    @Test fun recoveringOneDraftLeavesTheOtherDraftAndBothRemoteEditsIntact() = runBlocking {
+        Library(data.newFolder()).use { library ->
+            val project = library.create("project", "Kitchen garden")
+            val task = library.create("task", "Buy seeds", project = project.id)
+            val parent = EditorDraft(MemoDraft()).apply { receive(project, false) }
+            val child = EditorDraft(MemoDraft()).apply { receive(task, false) }
+            parent.value = TextFieldValue("Project draft", TextRange(7, 1))
+            child.value = TextFieldValue("Buy seeds\nLocal *notes* 🌱", TextRange(12))
+            val latest = library.edit(task.id, "Buy seeds\nOther notes", task.version)
+            val remote = library.edit(project.id, "Remote garden", project.version)
+            child.receive(latest, false)
+            parent.receive(remote, false)
+            assertTrue(runCatching { child.flush(library) }.isFailure)
+            val revision = child.revision
+            child.recover(library, task.id, true)
+            assertEquals(latest.body, child.value.text)
+            assertEquals(latest.version, child.version)
+            assertEquals(revision + 1, child.revision)
+            assertFalse(child.dirty)
+            assertEquals(latest.body, library.get(task.id).body)
+            assertEquals("Buy seeds\nLocal *notes* 🌱", library.list(view = "inbox").single().body)
+            assertEquals(TextFieldValue("Project draft", TextRange(7, 1)), parent.value)
+            assertTrue(runCatching { parent.flush(library) }.isFailure)
+            parent.recover(library, project.id, false)
+            assertEquals(remote.body, parent.value.text)
+            assertEquals(remote.version, parent.version)
+            assertEquals(1, library.list(view = "inbox").size)
+            parent.value = TextFieldValue("Updated after reloading")
+            parent.flush(library)
+            assertEquals("Updated after reloading", library.get(project.id).body)
+        }
+    }
+
+    @Test fun aFailedReloadKeepsTheDraftAndLetsTheUserRetryWithoutDuplicateCopies() = runBlocking {
+        Library(data.newFolder()).use { library ->
+            val note = library.create("memo", "Before")
+            val draft = EditorDraft(MemoDraft()).apply { receive(note, false) }
+            draft.value = TextFieldValue("Keep this")
+            assertTrue(runCatching { draft.recover(library, "missing", true) }.isFailure)
+            assertEquals("Keep this", draft.value.text)
+            assertTrue(draft.dirty)
+            assertTrue(library.list(view = "inbox").isEmpty())
+            draft.recover(library, note.id, true)
+            assertEquals("Before", draft.value.text)
+            assertEquals("Keep this", library.list(view = "inbox").single().body)
         }
     }
 

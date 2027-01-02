@@ -61,6 +61,8 @@ internal class MemoDraft(private val resume: TextRange = TextRange.Zero) {
     }
 }
 
+private enum class DraftTarget { Title, Task, Document }
+
 @Composable
 fun Editor(
     library: Library, id: String, status: Status, taskDrafts: MutableMap<String, String>,
@@ -103,7 +105,6 @@ fun Editor(
     val action = rememberAction()
     val context = LocalContext.current
     var detailTarget by remember { mutableStateOf<Note?>(null) }
-    var projectTarget by remember { mutableStateOf<Note?>(null) }
     val wide = LocalConfiguration.current.screenWidthDp >= 840
 
     LaunchedEffect(status.generation, refresh, activeTask) {
@@ -126,7 +127,12 @@ fun Editor(
             if (selected != null) {
                 child.receive(selected, action.busy)
                 if (!showCompleted && selected.completed && !child.dirty && !action.busy) activeTask = null
-            } else if (activeTask != null && !child.dirty && !action.busy) activeTask = null
+            } else if (activeTask != null) {
+                if (child.dirty && child.stored == null) {
+                    // Recreate a restored drawer even after a peer moved the task.
+                    child.receive(library.get(checkNotNull(activeTask)), action.busy)
+                } else if (!child.dirty && !action.busy) activeTask = null
+            }
             if (latest.kind == "series") preview = library.preview(id = id)
             backlinks = library.list(backlinks = id)
             val refs = latest.links + listOfNotNull(latest.owner, latest.project, latest.blocker, latest.journal, latest.series) + members.mapNotNull { it.blocker }
@@ -138,25 +144,69 @@ fun Editor(
         }
     }
 
-    val titleDirty = rename != null && taskInput.text != savedTitle
-    val dirty = document.dirty || child.dirty || titleDirty
+    fun hasTitleEdit() = rename != null && taskInput.text.trim() != savedTitle &&
+        taskInput.text.trim() != originalTitle.trim()
+    val titleDirty = hasTitleEdit()
+    var failed by remember { mutableStateOf<DraftTarget?>(null) }
+    val pending = when {
+        failed == DraftTarget.Title && titleDirty -> DraftTarget.Title
+        failed == DraftTarget.Task && child.dirty -> DraftTarget.Task
+        failed == DraftTarget.Document && document.dirty -> DraftTarget.Document
+        titleDirty -> DraftTarget.Title
+        child.dirty -> DraftTarget.Task
+        document.dirty -> DraftTarget.Document
+        else -> null
+    }
+
+    val dirty = pending != null
 
     fun perform(next: suspend () -> Unit) {
         action {
-            document.flush(library)
-            child.flush(library)
-            val key = rename
-            if (key != null && taskInput.text != savedTitle) {
-                val typed = taskInput.text
-                val latest = library.get(key)
-                val body = renamedBody(originalTitle, latest.body, typed)
-                val saved = library.edit(key, body, latest.version)
-                originalTitle = saved.body.substringBefore('\n')
-                savedTitle = typed
-                members = members.map { if (it.id == key) saved else it }
+            failed = null
+            // The drawer and quick rename own independent edits. Resolve a failed
+            // child before attempting the project, just like closing the drawer.
+            var target = DraftTarget.Title
+            try {
+                val key = rename
+                if (key != null && hasTitleEdit()) {
+                    val typed = taskInput.text
+                    val latest = library.get(key)
+                    val body = renamedBody(originalTitle, latest.body, typed)
+                    val saved = library.edit(key, body, latest.version)
+                    originalTitle = saved.body.substringBefore('\n')
+                    savedTitle = typed.trim()
+                    members = members.map { if (it.id == key) saved else it }
+                }
+                target = DraftTarget.Task
+                child.flush(library)
+                target = DraftTarget.Document
+                document.flush(library)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failed = target
+                throw e
             }
             // A close or navigation must never drop text typed during the write.
-            if (!document.dirty && !child.dirty && (rename == null || taskInput.text == savedTitle)) next()
+            if (!document.dirty && !child.dirty && !hasTitleEdit()) next()
+            refresh++
+        }
+    }
+    fun recover(target: DraftTarget, copy: Boolean) {
+        dialog = null
+        action {
+            when (target) {
+                DraftTarget.Document -> document.recover(library, id, copy)
+                DraftTarget.Task -> child.recover(library, checkNotNull(activeTask), copy)
+                DraftTarget.Title -> {
+                    val key = checkNotNull(rename)
+                    val typed = taskInput.text
+                    val latest = library.get(key)
+                    if (copy) library.capture(titleDraftBody(latest.body, typed))
+                    if (typed == taskInput.text) rename = null
+                }
+            }
+            failed = null
             refresh++
         }
     }
@@ -177,7 +227,7 @@ fun Editor(
     fun close() {
         if (action.busy) return
         if (dirty && (action.error != null || draft.text.isBlank() || note == null ||
-            (child.dirty && child.value.text.isBlank()) || (titleDirty && taskInput.text.isBlank()))) dialog = "discard"
+            (child.dirty && child.value.text.isBlank()) || (titleDirty && taskInput.text.isBlank()))) dialog = "recover"
         else if (activeTask != null || rename != null) perform {
             activeTask = null
             rename = null
@@ -188,7 +238,13 @@ fun Editor(
     val current = note
     val primary = current?.let { rememberMarkdownField(document, library, status.generation, it) }
     val active = child.stored?.takeIf { it.id == activeTask }
-    val currentMembers = if (active != null) members.map { if (it.id == active.id) active else it } else members
+    // A peer can complete or move an open task. Keep its field reachable
+    // until the local draft has been saved or explicitly recovered.
+    val currentMembers = when {
+        active == null -> members
+        child.dirty && members.none { it.id == active.id } -> members + active
+        else -> members.map { if (it.id == active.id) active else it }
+    }
     val inline = active?.let { key(it.id) { rememberMarkdownField(child, library, status.generation, it) } }
     val tools = inline?.takeIf { it.focused } ?: primary?.takeIf { it.focused }
     fun follow(target: String) {
@@ -236,8 +292,8 @@ fun Editor(
         taskInput = TextFieldValue(savedTitle, TextRange(0, savedTitle.length))
     }
     fun finishTitle() {
-        if (rename == null || action.busy) return
-        if (taskInput.text == savedTitle) rename = null
+        if (rename == null || action.busy || failed == DraftTarget.Title || dialog == "recover") return
+        if (!hasTitleEdit()) rename = null
         else perform { rename = null }
     }
     fun details(item: Note) = perform {
@@ -248,18 +304,10 @@ fun Editor(
         if (!item.work || item.trashed) return null
         val owner = if (inlineEditor) current else related[item.project]
         return { hint, start ->
-            WorkControls(item, owner, inlineEditor, !action.busy, hint, start,
+            WorkControls(library, status, item, owner, related[item.blocker], inlineEditor, !action.busy, hint, start,
                 toggle = { complete(item) },
-                edit = { name, field ->
-                    val fields = mutableListOf<Pair<String, Any?>>(name to field)
-                    if (name == "status") {
-                        fields += "waiting-for" to null
-                        fields += "blocked-by" to null
-                    }
-                    updateWork(item, fields)
-                },
+                edit = { updateWork(item, it) },
                 details = { details(item) },
-                move = { perform { projectTarget = item; dialog = "parent" } },
                 parent = { item.project?.let(::navigate) },
                 recurrence = when {
                     item.series != null -> ({ navigate(item.series) })
@@ -272,7 +320,10 @@ fun Editor(
         }
     }
 
-    val rows = remember(currentMembers, showCompleted) { visibleProjectTasks(currentMembers, showCompleted) }
+    val pinned = if (titleDirty) rename else activeTask.takeIf { child.dirty }
+    val rows = remember(currentMembers, showCompleted, pinned) {
+        visibleProjectTasks(currentMembers, showCompleted, pinned)
+    }
     fun quickAdd() {
         val submitted = quickDraft
         if (submitted.isBlank() || action.busy || current?.kind != "project" || current.archived) return
@@ -352,15 +403,12 @@ fun Editor(
     Box(Modifier.fillMaxWidth().heightIn(min = 4.dp)) { ActionStatus(action) }
     error?.let { Failure(it) { if (current == null) close() else error = null } }
     if (dirty && action.error != null) {
-        TextButton(onClick = {
-            action {
-                for (body in listOfNotNull(draft.text.takeIf { document.dirty }, child.value.text.takeIf { child.dirty },
-                    taskInput.text.takeIf { titleDirty })) {
-                    if (body.isNotBlank()) library.capture(body)
-                }
-                done()
-            }
-        }) { Text("Save a copy in Inbox") }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Label(if (pending == DraftTarget.Document) "Unsaved" else "Unsaved task",
+                Modifier.weight(1f))
+            TextButton(onClick = { perform {} }) { Text("Retry") }
+            TextButton(onClick = { dialog = "recover" }) { Text("Recover") }
+        }
     }
     if (current == null || primary == null) {
         if (error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -472,7 +520,10 @@ fun Editor(
                     itemsIndexed(rows, key = { _, task -> task.id }) { _, task ->
                         if (rename == task.id) TitleField(taskInput, { taskInput = it }, ::finishTitle, {
                             rename = null
-                            action.error = null
+                            if (failed == DraftTarget.Title) {
+                                failed = null
+                                action.error = null
+                            }
                             refresh++
                         }) else {
                             ProjectRow(task, related[task.blocker], action.busy, activeTask == task.id,
@@ -550,13 +601,6 @@ fun Editor(
                     if (fields.isNotEmpty()) updateWork(target, fields)
                 }
             }
-            "parent" -> projectTarget?.let { target ->
-                NotePicker(library, status, "Move to project", target.id, "project", target.space,
-                    cancel = { dialog = null }) {
-                    dialog = null
-                    updateWork(target, listOf("project" to it.id))
-                }
-            }
             "recurring" -> SeriesForm(library, null, current.id, "", { dialog = null }) { refresh++; dialog = null }
             "move" -> MoveNote(current, status, cancel = { dialog = null }) { target ->
                 dialog = null
@@ -581,12 +625,34 @@ fun Editor(
             )
         }
     }
-    if (dialog == "discard") AlertDialog(
-        onDismissRequest = { dialog = null },
-        title = { Text("Discard unsaved changes?") },
-        confirmButton = { TextButton(onClick = done) { Text("Discard") } },
-        dismissButton = { TextButton(onClick = { dialog = null }) { Text("Keep editing") } },
-    )
+    if (dialog == "recover" && !action.busy && pending != null) {
+        val target = pending
+        val title = when (target) {
+            DraftTarget.Task -> active?.displayTitle
+            DraftTarget.Title -> savedTitle
+            DraftTarget.Document -> current?.displayTitle
+        }
+        val body = when (target) {
+            DraftTarget.Task -> child.value.text
+            DraftTarget.Title -> taskInput.text
+            DraftTarget.Document -> draft.text
+        }
+        AlertDialog(
+            onDismissRequest = { dialog = null },
+            title = { Text("Unsaved edits") },
+            text = { Text("Save your draft of “" + title.orEmpty() +
+                "” as a separate memo in Inbox, or discard your edits. Both options reload the stored version.") },
+            confirmButton = {
+                TextButton(enabled = body.isNotBlank(), onClick = { recover(target, true) }) { Text("Save copy") }
+            },
+            dismissButton = {
+                TextButton(onClick = { dialog = null }) { Text("Keep editing") }
+                TextButton(onClick = { recover(target, false) }) {
+                    Text("Discard edits", color = MaterialTheme.colorScheme.error)
+                }
+            },
+        )
+    }
 }
 
 @Composable

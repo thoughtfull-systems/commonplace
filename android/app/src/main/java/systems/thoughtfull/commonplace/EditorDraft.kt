@@ -25,11 +25,24 @@ internal class EditorDraft(val memo: MemoDraft) {
     }
 
     fun receive(latest: Note, saving: Boolean) {
-        if (version == null || (!saving && !dirty)) {
+        if (version == null || (!saving && (!dirty || value.text == latest.body))) {
             replaceBody(latest.body)
             version = latest.version
         }
         stored = latest
+    }
+
+    // Reload only the draft the user resolved. Reading first lets us retry a
+    // failed read without creating a second Inbox copy.
+    suspend fun recover(library: Library, id: String, copy: Boolean) {
+        val body = value.text
+        val latest = library.get(id)
+        if (copy) library.capture(body)
+        if (value.text == body) {
+            replaceBody(latest.body)
+            stored = latest
+            version = latest.version
+        }
     }
 
     // Capture the text *before* crossing the bridge. Keystrokes during the
@@ -73,12 +86,16 @@ internal fun workTitleSource(title: String): String = buildString {
     }
 }
 
-internal fun renamedBody(original: String, latest: String, title: String): String {
-    check(original.substringBefore('\n') == latest.substringBefore('\n')) {
-        "The title changed elsewhere. Cancel to reload it."
-    }
+internal fun titleDraftBody(latest: String, title: String): String {
     require(title.isNotBlank()) { "Enter a task title" }
     return workTitleSource(title) + latest.dropWhile { it != '\n' }
+}
+
+internal fun renamedBody(original: String, latest: String, title: String): String {
+    check(original.substringBefore('\n') == latest.substringBefore('\n')) {
+        "The title changed elsewhere."
+    }
+    return titleDraftBody(latest, title)
 }
 
 internal fun taskBodyStart(source: String): Int =

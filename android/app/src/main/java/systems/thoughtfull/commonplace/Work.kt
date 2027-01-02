@@ -110,7 +110,9 @@ fun NewNote(
 @Composable
 fun NotePicker(
     library: Library, status: Status, title: String, exclude: String,
-    kind: String? = null, space: String? = null, cancel: () -> Unit, choose: (Note) -> Unit,
+    kind: String? = null, space: String? = null, cancel: () -> Unit,
+    eligible: (Note) -> Boolean = { kind == null || (!it.archived && !it.completed) },
+    choose: (Note) -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var matches by remember(query, status.generation) { mutableStateOf<List<Note>?>(null) }
@@ -119,7 +121,7 @@ fun NotePicker(
         try {
             if (query.isNotBlank()) delay(140)
             matches = library.list(kind = kind, space = space, text = query)
-                .filter { it.id != exclude && (kind == null || (!it.archived && !it.completed)) }
+                .filter { it.id != exclude && eligible(it) }
             error = null
         } catch (e: CancellationException) {
             throw e
