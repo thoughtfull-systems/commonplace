@@ -95,14 +95,26 @@ pub struct WritingIndent {
     pub shaded: bool,
 }
 
+/// Follow the block order in the cell. Each prefix is a quote bar, a list
+/// marker, or the continuation of an item. The nested grid index is local to the cell.
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "mobile", derive(uniffi::Record))]
+pub struct WritingBlock {
+    pub text: String,
+    pub styles: Vec<WritingStyle>,
+    pub prefixes: Vec<String>,
+    pub asset: Option<String>,
+    pub grid: Option<i32>,
+    pub rule: bool,
+}
+
 /// A path starts with row and column. Each nested level adds the index of the
 /// table in the parent cell, then the inner row and column.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "mobile", derive(uniffi::Record))]
 pub struct WritingCell {
-    pub asset: Option<String>,
     pub path: Vec<i32>,
-    pub label: String,
+    pub blocks: Vec<WritingBlock>,
     pub header: bool,
     pub alignment: Alignment,
 }
@@ -126,6 +138,7 @@ pub struct WritingDrawing {
     pub end: i32,
     pub cursor: i32,
     pub last_line: i32,
+    pub indent: i32,
     pub key: String,
     pub preview: Option<String>,
     pub block: bool,
@@ -260,89 +273,7 @@ fn result(editor: &Editor, picker: Option<Range<usize>>) -> WritingResult {
     }
 }
 
-/// Flatten grids for UniFFI while keeping the same nested table order as cell selection.
-fn project_cell(
-    cells: &mut Vec<WritingCell>,
-    path: Vec<i32>,
-    blocks: &[Block],
-    header: bool,
-    alignment: Alignment,
-    editor: &Editor,
-) {
-    let mut parts = Vec::new();
-    let mut nested = 0;
-    let mut pending: Vec<_> = blocks.iter().rev().collect();
-    while let Some(block) = pending.pop() {
-        match block {
-            Block::Heading { content, .. } | Block::Paragraph(content) => {
-                let mut text = content.clone();
-                for span in &mut text {
-                    if let Inline::WikiLink {
-                        target,
-                        label: None,
-                    } = span
-                        && let Ok(id) = target.parse()
-                        && let Some(title) = editor.titles.get(&id)
-                    {
-                        target.clone_from(&title.markdown);
-                    }
-                }
-                parts.push(markup::flatten_text(&text));
-            }
-            Block::Quote(children) => pending.extend(children.iter().rev()),
-            Block::List { items, .. } => {
-                pending.extend(items.iter().flat_map(|item| &item.blocks).rev())
-            }
-            Block::Table {
-                rows,
-                header_rows,
-                header_columns,
-                alignments,
-            } => {
-                for (row, items) in rows.iter().enumerate() {
-                    for (column, blocks) in items.iter().enumerate() {
-                        let mut inner = path.clone();
-                        inner.extend([nested, row as i32, column as i32]);
-                        let header = row < *header_rows || column < *header_columns;
-                        project_cell(
-                            cells,
-                            inner,
-                            blocks,
-                            header,
-                            alignments.get(column).copied().unwrap_or_default(),
-                            editor,
-                        );
-                    }
-                }
-                nested += 1;
-            }
-            Block::Code { text, .. }
-            | Block::Math(text)
-            | Block::Diagram(text)
-            | Block::Html(text) => parts.push(text.clone()),
-            Block::Rule => parts.push("―".into()),
-        }
-    }
-    let asset = match blocks {
-        [Block::Math(source)] => Some(format!("display/{source}")),
-        [Block::Diagram(source)] => Some(format!("diagram/{source}")),
-        [Block::Paragraph(spans)] => match spans.as_slice() {
-            [Inline::Math { source, display }] => Some(format!(
-                "{}/{source}",
-                if *display { "display" } else { "inline" }
-            )),
-            _ => None,
-        },
-        _ => None,
-    };
-    cells.push(WritingCell {
-        asset,
-        path,
-        label: parts.join("\n"),
-        header,
-        alignment,
-    });
-}
+mod tables;
 
 fn media_key(source: &editing::Drawing) -> Option<String> {
     use editing::Drawing;
@@ -696,6 +627,7 @@ impl WritingSession {
                 end: units.0[drawing.range.end],
                 cursor: units.0[drawing.cursor],
                 last_line: units.0[drawing.last_line],
+                indent: units.0[drawing.indent],
                 key,
                 preview: drawing.preview.as_ref().and_then(media_key),
                 revealed: drawing.revealed,
@@ -717,6 +649,7 @@ impl WritingSession {
                 end: units.0[item.range.end],
                 cursor: start,
                 last_line: start,
+                indent: start,
                 preview: image.map(|_| key.clone()),
                 key,
                 block: false,
@@ -747,7 +680,7 @@ impl WritingSession {
                             let alignment =
                                 table.alignments.get(column).copied().unwrap_or_default();
                             let header = row < table.header_rows || column < table.header_columns;
-                            project_cell(
+                            tables::project_cell(
                                 &mut cells,
                                 vec![row as i32, column as i32],
                                 &markup::parse(source),
@@ -1267,7 +1200,7 @@ mod tests {
         let session = WritingSession::new("~~~table\n- - $x^2$\n  - math\n~~~\nend".into());
         let view = session.show(0, 0, false);
         assert!(view.drawings.is_empty());
-        let key = view.tables[0].cells[0].asset.clone().unwrap();
+        let key = view.tables[0].cells[0].blocks[0].asset.clone().unwrap();
         assert_eq!(key, "inline/x^2");
         assert!(render_writing_drawing(key).png.starts_with(b"\x89PNG"));
         assert!(
@@ -1346,7 +1279,7 @@ mod tests {
         assert!(grid.cells[0].header);
         assert!(!grid.cells[3].header);
         assert_eq!(grid.cells[3].alignment, Alignment::Right);
-        assert_eq!(grid.cells[3].label, "a | b");
+        assert_eq!(grid.cells[3].blocks[0].text, "a | b");
         assert!(
             view.changes
                 .iter()
@@ -1379,7 +1312,7 @@ mod tests {
         for title in ["First", "Updated"] {
             e.titles([(id.to_owned(), title.to_owned())].into(), vec![]);
             let grid = e.show(0, 0, false).tables.remove(0);
-            assert_eq!(grid.cells[0].label, title);
+            assert_eq!(grid.cells[0].blocks[0].text, title);
             let edit = e
                 .select_cell(grid.start, grid.cells[0].path.clone())
                 .unwrap();
@@ -1397,7 +1330,11 @@ mod tests {
         let session = WritingSession::new(source.into());
         let table = session.show(0, 0, false).tables.remove(0);
         assert!(table.cells.iter().any(|c| c.path == [0, 0] && c.header));
-        let cell = table.cells.iter().find(|c| c.label == "value").unwrap();
+        let cell = table
+            .cells
+            .iter()
+            .find(|c| c.blocks.first().is_some_and(|b| b.text == "value"))
+            .unwrap();
         assert_eq!(cell.path, [0, 1, 0, 0, 1]);
         let edit = session.select_cell(table.start, cell.path.clone()).unwrap();
         assert_eq!(&source[edit.anchor as usize..edit.head as usize], "value");

@@ -352,6 +352,25 @@ class LiveMarkdownTest {
         }
     }
 
+    @Test fun openingAnImageKeepsTheLiteralInTheSameParagraphAndOffsetsRoundTrip() {
+        val id = "01k97krzh1fcx9rk9fhsgt1de7"
+        val raw = "before ![🦉](commonplace:note/$id) after"
+        WritingSession(raw).use { session ->
+            val first = session.show(0, 0, false).drawings.single()
+            session.mediaReady(first.key, 520u, 120u, null)
+            val view = session.show(first.start + 3, first.start + 3, true)
+            val image = LivePreview(view.drawings.single(), LiveAsset(), IntSize(520, 120), 6, null, labelWidth = 200)
+            val shown = view.render(raw, lightColorScheme(), previews = listOf(image)) { 0f }
+            assertTrue(image.editingImage)
+            assertFalse(shown.text.text.contains('\n'))
+            assertEquals(319, image.extra)
+            for (i in raw.indices) {
+                assertEquals(i, shown.offsetMapping.transformedToOriginal(shown.offsetMapping.originalToTransformed(i)))
+            }
+            assertNull(session.command(WritingKey.UNDO, false, -1, "", ""))
+        }
+    }
+
     @Test fun blocksEnterOnTheirNearestSourceLineAndStayBelowTheEditableFence() {
         val source = "intro\n> ~~~mermaid\n> flowchart LR\n> x-->y\n> ~~~\n\nend"
         WritingSession(source).use { session ->
@@ -407,7 +426,7 @@ class LiveMarkdownTest {
             assertEquals(text.indexOf("| 🐳"), view.offsetMapping.transformedToOriginal(start + 4))
             assertEquals(table.end, view.offsetMapping.transformedToOriginal(start + 5))
             assertTrue(view.text.text.endsWith("\n\nafter"))
-            val path = table.cells.single { it.label == "two | pipes" }.path
+            val path = table.cells.single { it.blocks.singleOrNull()?.text == "two | pipes" }.path
             val selected = session.selectCell(table.start, path)!!.field()
             assertEquals("**two \\| pipes**", text.substring(selected.selection.start, selected.selection.end))
             val source = session.show(selected.selection.start, selected.selection.end, true)
@@ -419,20 +438,48 @@ class LiveMarkdownTest {
         }
     }
 
+    @Test fun shortColumnsStayCompactAndGiveTheRestToWrappingText() {
+        assertEquals(listOf(33, 58), columnWidths(listOf(33, 58), 700))
+        assertEquals(listOf(30, 120, 120), columnWidths(listOf(30, 220, 300), 270))
+        assertEquals(191, columnWidths(List(8) { 100 }, 191).sum())
+    }
+
+    @Test fun identicalTablesKeepIndependentHeadersPathsAndSelectionsInANarrowPane() {
+        val pipe = "| h | h | h | h | h | h | h | h |\n|---|---|---|---|---|---|---|---|\n| 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |"
+        val text = "$pipe\n\n$pipe\n\nend"
+        WritingSession(text).use { session ->
+            val tables = session.show(0, 0, false).tables
+            assertEquals(2, tables.size)
+            for ((i, table) in tables.withIndex()) {
+                val measured = LiveTable(table, 192, 6, 24) { _, _, _ -> null }
+                assertEquals(192, measured.grid.width)
+                val end = measured.grid.cells.last().bounds
+                val point = end.center + Offset(0f, 21f)
+                val last = measured.hit(point, 21f)!!
+                assertFalse(last.header)
+                assertTrue(measured.hit(Offset(point.x, 22f), 21f)!!.header)
+                assertEquals(listOf(1, 7), last.path)
+                val selection = session.selectCell(table.start, last.path)!!
+                assertEquals(text.indexOf("8", i * pipe.length), selection.anchor)
+                assertEquals("8", text.substring(selection.anchor, selection.head))
+            }
+        }
+    }
+
     @Test fun nestedCellsInAFencedGridUseTheInnerPath() {
         val text = "~~~table header-columns=1\n- - first\n  - | inner | value |\n    |---|---|\n~~~\nend"
         WritingSession(text).use { session ->
             val grid = session.show(0, 0, false).tables.single()
             // Constrain the live grid to a narrow phone pane. Text measurement is
             // platform-specific. Empty labels still reserve one full touch row.
-            val measured = LiveTable(grid, 172, 6, 24) { _, _ -> null }
+            val measured = LiveTable(grid, 172, 6, 24) { _, _, _ -> null }
             assertEquals(2, measured.lines)
             assertEquals(listOf(0, 0), measured.hit(Offset(12f, 58f), 44f)?.path)
             assertEquals(listOf(0, 1), measured.hit(Offset(87f, 60f), 44f)?.path)
             assertNull(measured.hit(Offset(173f, 60f), 44f))
             assertNull(measured.hit(Offset(166f, 43f), 44f))
             val cell = measured.hit(Offset(157f, 62f), 44f)!!
-            assertEquals("value", cell.label)
+            assertEquals("value", cell.blocks.single().text)
             assertEquals(listOf(0, 1, 0, 0, 1), cell.path)
             val selected = session.selectCell(grid.start, cell.path)!!
             assertEquals("value", text.substring(selected.anchor, selected.head))

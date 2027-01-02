@@ -5,6 +5,10 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -76,6 +80,72 @@ class EditorInteractionTest {
         val task = library.list(project = project.id).single()
         assertEquals("Buy seeds\nCompare varieties.", task.body)
         assertEquals(project.body, library.get(project.id).body)
+    }
+
+    private fun SemanticsNodeInteraction.layout(): TextLayoutResult {
+        val results = mutableListOf<TextLayoutResult>()
+        performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+        return results.single()
+    }
+
+    @Test fun tappingALoadedImageRevealsTheEditableSourceWithoutSavingAnEdit() = withProject { library, _ ->
+        val cache = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
+        val file = Files.createTempFile(cache.toPath(), "inline", ".png").toFile()
+        val photo = try {
+            val image = android.graphics.Bitmap.createBitmap(120, 55, android.graphics.Bitmap.Config.ARGB_8888)
+            image.eraseColor(android.graphics.Color.BLUE)
+            file.outputStream().use { assertTrue(image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)) }
+            library.importFile(file, "blue.png", "image/png")
+        } finally {
+            file.delete()
+        }
+        val embed = "![[${photo.id}|blue]]"
+        val text = "before $embed after\nend"
+        val memo = library.create("memo", text)
+        ui.runOnIdle { activeProject.value = memo.id }
+        val field = await(hasSetTextAction() and hasText("before", substring = true))
+        ui.waitUntil(8000) { field.layout().layoutInput.text.text.contains('\u00a0') }
+        val picture = field.layout()
+        val at = picture.layoutInput.text.text.indexOf('\u00a0')
+        val position = Offset(picture.getBoundingBox(at).center.x, picture.getLineBaseline(0) - 15f)
+        field.performTouchInput { click(position) }
+        field.assertIsFocused()
+        val editable = field.layout().layoutInput.text.text
+        assertTrue(editable.contains(embed))
+        field.performTextInputSelection(TextRange(text.lastIndex), relativeToOriginalText = true)
+        ui.waitForIdle()
+        val restored = field.layout()
+        assertEquals(picture.size, restored.size)
+        assertEquals(picture.layoutInput.text, restored.layoutInput.text)
+        assertEquals(memo.version, library.get(memo.id).version)
+    }
+
+    // Port the desktop inactive-widget click and header tests through real
+    // Compose pointer input. Tapping a grid must hit the cell visible at press time.
+    @Test fun tappingAnUnfocusedGridSelectsExactMarkdownAndUndoRebuildsTheGrid() = withProject { library, _ ->
+        val source = "before\n\n| first | other |\n|---|---|\n| roses | **seeds** |\n\nafter"
+        val memo = library.create("memo", source)
+        ui.runOnIdle { activeProject.value = memo.id }
+        val editor = await(hasSetTextAction() and hasText("before", substring = true))
+        val before = editor.layout()
+        val top = before.getLineTop(2)
+        val height = before.getLineBottom(0) - before.getLineTop(0)
+        assertFalse(before.layoutInput.text.text.contains("seeds"))
+        val x = (before.getLineRight(0) - before.getLineLeft(0)) * 1.65f
+        editor.performTouchInput { click(Offset(x, top + 2.2f * height)) }
+        val start = source.indexOf("**seeds**")
+        await(hasText("**seeds**", substring = true) and hasSetTextAction())
+        val selected = SemanticsMatcher.expectValue(SemanticsProperties.TextSelectionRange, TextRange(start, start + 9))
+        editor.assertIsFocused().assert(selected)
+        editor.performTextInput("bulbs")
+        await(hasText("bulbs", substring = true))
+        button("Undo")
+        editor.assert(selected)
+        editor.performTextInputSelection(TextRange(source.lastIndex), relativeToOriginalText = true)
+        val restored = editor.layout()
+        assertEquals(before.size.height, restored.size.height)
+        assertEquals(top, restored.getLineTop(2))
+        assertEquals(source, library.get(memo.id).body)
     }
 
     @Test fun longNotesKeepOneImeSelectionThroughScrollAndUndo() = withProject { library, _ ->

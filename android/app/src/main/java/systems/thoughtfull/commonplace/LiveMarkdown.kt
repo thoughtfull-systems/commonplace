@@ -25,6 +25,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -43,7 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import systems.thoughtfull.commonplace.core.*
 
-private fun Look.span(colors: ColorScheme): SpanStyle = when (this) {
+internal fun Look.span(colors: ColorScheme): SpanStyle = when (this) {
     is Look.Heading -> SpanStyle(fontWeight = FontWeight.Bold, fontSize = when (v1.toInt()) {
         1 -> 1.55.em
         2 -> 1.35.em
@@ -105,8 +106,7 @@ internal fun WritingView.render(
         val pictures = previews.map { preview ->
             val item = preview.source
             val literal = if (preview.showSource) source.substring(item.start, item.end) else ""
-            val label = if (preview.below) literal + preview.prefix + preview.slot
-                else preview.slot + preview.suffix + literal
+            val label = preview.label(literal)
             Substitution(item.start, item.end, label, emptyList(), false)
         }
         (changes.filterNot { edit ->
@@ -122,7 +122,7 @@ internal fun WritingView.render(
         val preview = slots[at]
         val drawing = preview?.source
         val expanded = preview?.showSource == true
-        val before = if (expanded && preview?.below == false) preview.slot.length + preview.suffix.length else 0
+        val before = preview?.sourceOffset ?: 0
         for (i in 0 until count) {
             forward[at + i] = base + if (expanded) before + i else (i.toLong() * change.label.length / count).toInt()
         }
@@ -138,6 +138,14 @@ internal fun WritingView.render(
         content.append(change.label)
         if (preview != null && preview.inline) {
             content.addStyle(preview.shape(blankWidth, lineHeight), base, base + 1)
+            if (preview.editingImage) {
+                content.addStyle(SpanStyle(fontFamily = FontFamily.Monospace, color = colors.onSurfaceVariant),
+                    base + before, base + before + count)
+                if (preview.extra > 0) content.addStyle(SpanStyle(
+                    color = Color.Transparent,
+                    textGeometricTransform = androidx.compose.ui.text.style.TextGeometricTransform(scaleX = preview.extra / blankWidth),
+                ), content.length - 1, content.length)
+            }
         }
         for (run in change.styles) content.addStyle(run.look.span(colors), base + run.start, base + run.end)
         if (change.task) {
@@ -277,7 +285,7 @@ internal fun TransformedText.verticalTarget(
     for (preview in previews) {
         val item = preview.source
         if (!item.block || item.revealed) continue
-        val first = line(item.start)
+        val first = line(item.start) + if (preview.startsOnNewLine) 1 else 0
         if (row in first until first + preview.lines)
             return (if (down) item.cursor else item.lastLine) to x
     }
@@ -448,19 +456,26 @@ internal fun LiveMarkdown(
         val width = constraints.maxWidth
         val blank = remember(style, measurer) { measurer.measure(AnnotatedString(" "), style) }
         val lineHeight = blank.size.height.coerceAtLeast(1)
-        val previews = remember(display.drawings, assets, width, style, colors, measurer, density) {
-            measurePreviews(display.drawings, assets, width, emPx, density, lineHeight, measurer, style, colors)
+        val insets = remember(display.drawings, display.tables, display.indents, display.changes, emPx, style, measurer) {
+            display.previewInsets(emPx) { measurer.measure(AnnotatedString(it), style, softWrap = false).size.width }
         }
-        val grids = remember(display.tables, width, style, measurer, pad, assets) {
-            if (display.tables.isEmpty()) emptyList() else {
-                display.tables.map { LiveTable(it, width, pad, lineHeight, style, measurer, assets, emPx, density) }
+        val previews = remember(display.drawings, assets, width, style, colors, measurer, density, insets) {
+            measurePreviews(display.drawings, assets, width, emPx, density, lineHeight, measurer, style, colors,
+                value.text, insets, blank.firstBaseline)
+        }
+        val tablePictures = remember(session) { TablePictures() }
+        val grids = remember(tablePictures, display.tables, width, style, measurer, pad, assets, colors, insets) {
+            val pictures = tablePictures.resolve(display.tables, assets)
+            display.tables.map { table ->
+                LiveTable(table, width, pad, lineHeight, style, measurer, pictures,
+                    emPx, density, colors, insets[table.start] ?: 0)
             }
         }
         val workTitle = note.kind == "task" || note.kind == "project"
         val rawView = remember(display, grids, previews, value.text, colors, style, measurer, emPx, blank, lineHeight, workTitle) {
             projection.layout(value.text, workTitle) {
                 display.render(value.text, colors, grids.associate { it.source.start to it.lines },
-                    previews, blank.size.width.coerceAtLeast(1).toFloat(), lineHeight, workTitle) { prefix ->
+                    previews, blank.getHorizontalPosition(1, true).coerceAtLeast(1f), lineHeight, workTitle) { prefix ->
                     val row = measurer.measure(prefix, style = style, softWrap = false)
                     row.getHorizontalPosition(prefix.length, usePrimaryDirection = true) / emPx
                 }
@@ -474,11 +489,32 @@ internal fun LiveMarkdown(
         // CursorAnchorInfo asks for the bounding box of *every* composing
         // character. Never collapse an active IME span into a padding edge.
         val composing = value.composition
-        val window = if (composing == null || viewport == null || paragraphs == null) viewport else {
+        val activeWindow = if (composing == null || viewport == null || paragraphs == null) viewport else {
             val start = full.offsetMapping.originalToTransformed(composing.min)
             val end = full.offsetMapping.originalToTransformed(composing.max)
             if (start >= viewport.start && end <= viewport.end) viewport
             else paragraphs.visible(paragraphs.topOf(start), paragraphs.topOf(end) + 1)
+        }
+        // Keep a tall rendered object whole: cropping through its spacer
+        // rows would change both its painted origin and the tap target.
+        val window = remember(activeWindow, full, paragraphs, grids, previews) {
+            if (activeWindow == null || paragraphs == null || (grids.isEmpty() && previews.isEmpty())) activeWindow
+            else {
+                var start = activeWindow.start
+                var end = activeWindow.end
+                fun include(from: Int, to: Int) {
+                    val first = full.offsetMapping.originalToTransformed(from)
+                    val last = full.offsetMapping.originalToTransformed(to)
+                    if (first <= end && last > start) {
+                        start = minOf(start, first)
+                        end = maxOf(end, last)
+                    }
+                }
+                for (grid in grids) include(grid.source.start, grid.source.end)
+                for (preview in previews) include(preview.source.start, preview.source.end)
+                if (start == activeWindow.start && end == activeWindow.end) activeWindow
+                else paragraphs.visible(paragraphs.topOf(start), paragraphs.topOf(end) + 1)
+            }
         }
         val marked = remember(full, window) { window?.crop(full) ?: full }
         val leading = window?.top ?: 0
@@ -722,7 +758,7 @@ internal fun LiveMarkdown(
                     val old = prior[0]
                     if (measured.layoutInput.text == marked.text) {
                         if (old != null && old.first.layoutInput.text != marked.text && !pageScroll.isScrollInProgress &&
-                            (display.drawings.isNotEmpty() || previews.isNotEmpty())) {
+                            (display.drawings.isNotEmpty() || previews.isNotEmpty() || grids.isNotEmpty())) {
                             val info = pageScroll.layoutInfo
                             val item = info.visibleItemsInfo.firstOrNull {
                                 it.key == note.id || it.key == "editor/" + note.id
